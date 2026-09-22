@@ -60,7 +60,8 @@ class ProcessTextActivity : Activity() {
 
     private lateinit var source: EditText
     private lateinit var result: EditText
-    private lateinit var custom: EditText
+    private lateinit var instructions: EditText
+    private lateinit var styleContainer: LinearLayout
     private lateinit var status: TextView
     private lateinit var generate: Button
     private lateinit var actionSpinner: Spinner
@@ -103,6 +104,7 @@ class ProcessTextActivity : Activity() {
 
         val sourceText = selectedText.ifBlank { sharedText }
         setContentView(buildScreen(sourceText))
+        updateInstructionHint()
     }
 
     private fun buildScreen(sourceText: String): View {
@@ -139,21 +141,39 @@ class ProcessTextActivity : Activity() {
         source = editBox(sourceText, if (imageBytes != null) "Add context if needed" else "Text to transform", 4)
         root.addView(source, params())
 
-        custom = editBox("", "For example: Translate to Swedish", 2).apply { visibility = View.GONE }
-
         root.addView(sectionLabel("ACTION  •  WHAT TO DO"))
-        actionSpinner = choiceSpinner(actions, selectedAction) { selectedAction = it; updateCustomVisibility() }
+        actionSpinner = choiceSpinner(actions, selectedAction) { selectedAction = it; updateInstructionHint() }
         root.addView(actionSpinner, params())
 
-        root.addView(sectionLabel("VOICE  •  WHO IS WRITING"))
+        root.addView(sectionLabel("EXTRA INSTRUCTIONS  •  OPTIONAL"))
+        instructions = editBox("", "Add a constraint, target, or special request", 3)
+        root.addView(instructions, params())
+
+        val styleHeader = TextView(this).apply {
+            text = "VOICE & PROFILE  ▾"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(90, 210, 220))
+            setPadding(0, dp(16), 0, dp(8))
+            setOnClickListener {
+                val expanded = styleContainer.visibility != View.VISIBLE
+                styleContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+                text = if (expanded) "VOICE & PROFILE  ▴" else "VOICE & PROFILE  ▾"
+            }
+        }
+        root.addView(styleHeader, params())
+
+        styleContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        styleContainer.addView(sectionLabel("VOICE  •  WHO IS WRITING"))
         voiceSpinner = choiceSpinner(voices, selectedVoice) { selectedVoice = it }
-        root.addView(voiceSpinner, params())
-
-        root.addView(sectionLabel("PROFILE  •  HOW IT SHOULD SOUND"))
+        styleContainer.addView(voiceSpinner, params())
+        styleContainer.addView(sectionLabel("PROFILE  •  HOW IT SHOULD SOUND"))
         profileSpinner = choiceSpinner(profiles, selectedProfile) { selectedProfile = it }
-        root.addView(profileSpinner, params())
-
-        root.addView(custom, params())
+        styleContainer.addView(profileSpinner, params())
+        root.addView(styleContainer, params())
 
         generate = Button(this).apply {
             text = "WRITE WITH GEMINI"
@@ -213,10 +233,13 @@ class ProcessTextActivity : Activity() {
             setSelection(choices.indexOfFirst { it.id == selectedId }.coerceAtLeast(0))
         }
 
-    private fun updateCustomVisibility() {
-        if (::custom.isInitialized) {
-            custom.visibility = if (selectedAction == "custom" || selectedAction == "translate") View.VISIBLE else View.GONE
-            custom.hint = if (selectedAction == "translate") "For example: Translate to Swedish" else "Tell Axel exactly what to do"
+    private fun updateInstructionHint() {
+        if (!::instructions.isInitialized) return
+        instructions.hint = when (selectedAction) {
+            "translate" -> "For example: Translate to Swedish"
+            "custom" -> "Tell Axel exactly what to do"
+            "answer" -> "For example: Keep it under two sentences and do not sound defensive"
+            else -> "For example: Keep the meaning, but make it warmer and more direct"
         }
     }
 
@@ -248,7 +271,7 @@ class ProcessTextActivity : Activity() {
                     selectedAction,
                     selectedVoice,
                     selectedProfile,
-                    custom.text.toString().trim(),
+                    instructions.text.toString().trim(),
                     Prefs.style(this),
                     imageBytes,
                     imageMimeType
