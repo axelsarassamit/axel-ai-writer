@@ -59,12 +59,39 @@ object Prefs {
         IMAGE_MODEL_OPTIONS
     )
 
-    fun resolveModel(context: Context, action: String, hasImage: Boolean): String {
+    fun modelsForRequest(context: Context, action: String, hasImage: Boolean): List<String> {
         val selected = if (hasImage) screenshotModel(context) else textModel(context)
-        if (selected != AUTO_MODEL) return selected
-        if (hasImage) return DEFAULT_SCREENSHOT_MODEL
-        return if (action == "custom") CUSTOM_TEXT_MODEL else DEFAULT_TEXT_MODEL
+        if (selected != AUTO_MODEL) return listOf(selected)
+
+        return if (hasImage) {
+            listOf(
+                "gemini-3.1-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-2.5-pro"
+            )
+        } else if (action == "custom") {
+            listOf(
+                CUSTOM_TEXT_MODEL,
+                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-3.1-flash-lite"
+            )
+        } else {
+            listOf(
+                DEFAULT_TEXT_MODEL,
+                "gemini-3.5-flash",
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-3.1-flash-lite"
+            )
+        }
     }
+
+    fun resolveModel(context: Context, action: String, hasImage: Boolean): String =
+        modelsForRequest(context, action, hasImage).first()
 
     fun style(context: Context): String = preferences(context)
         .getString(KEY_STYLE, null) ?: defaultStyle(context)
