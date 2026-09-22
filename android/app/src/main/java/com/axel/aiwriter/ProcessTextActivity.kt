@@ -288,7 +288,7 @@ class ProcessTextActivity : Activity() {
                     )
                     usedModel = model
                     break
-                } catch (error: Api.GeminiException) {
+                } catch (error: GeminiException) {
                     lastError = error
                     if (!error.canTryNextModel) break
                 } catch (error: Exception) {
