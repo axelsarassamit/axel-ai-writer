@@ -25,19 +25,31 @@ object Prefs {
     data class ModelOption(val id: String, val label: String)
 
     val TEXT_MODEL_OPTIONS = listOf(
-        ModelOption(AUTO_MODEL, "Automatic  •  best model for the task"),
-        ModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite  •  fast text"),
+        ModelOption(AUTO_MODEL, "Automatic  •  best available text model"),
+        ModelOption("gemini-3.8-flash", "Gemini 3.8 Flash  •  latest text and vision"),
+        ModelOption("gemini-3.7-flash", "Gemini 3.7 Flash  •  advanced text and vision"),
+        ModelOption("gemini-3.6-flash", "Gemini 3.6 Flash  •  multimodal"),
         ModelOption("gemini-3.5-flash", "Gemini 3.5 Flash  •  stronger writing"),
-        ModelOption("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite  •  screenshots"),
+        ModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite  •  fast text"),
+        ModelOption("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite  •  efficient"),
+        ModelOption("gemini-3.1-pro-preview", "Gemini 3.1 Pro Preview  •  deepest reasoning"),
+        ModelOption("gemini-3-flash-preview", "Gemini 3 Flash Preview  •  multimodal"),
         ModelOption("gemini-2.5-flash", "Gemini 2.5 Flash  •  balanced"),
+        ModelOption("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite  •  lowest cost"),
         ModelOption("gemini-2.5-pro", "Gemini 2.5 Pro  •  complex writing")
     )
     val IMAGE_MODEL_OPTIONS = listOf(
-        ModelOption(AUTO_MODEL, "Automatic  •  best model for screenshots"),
-        ModelOption("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite  •  efficient vision"),
-        ModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite  •  lowest cost"),
+        ModelOption(AUTO_MODEL, "Automatic  •  best available screenshot model"),
+        ModelOption("gemini-3.8-flash", "Gemini 3.8 Flash  •  latest vision"),
+        ModelOption("gemini-3.7-flash", "Gemini 3.7 Flash  •  advanced vision"),
+        ModelOption("gemini-3.6-flash", "Gemini 3.6 Flash  •  multimodal"),
         ModelOption("gemini-3.5-flash", "Gemini 3.5 Flash  •  stronger vision"),
+        ModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite  •  efficient"),
+        ModelOption("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite  •  efficient vision"),
+        ModelOption("gemini-3.1-pro-preview", "Gemini 3.1 Pro Preview  •  complex screenshots"),
+        ModelOption("gemini-3-flash-preview", "Gemini 3 Flash Preview  •  multimodal"),
         ModelOption("gemini-2.5-flash", "Gemini 2.5 Flash  •  balanced vision"),
+        ModelOption("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite  •  low cost vision"),
         ModelOption("gemini-2.5-pro", "Gemini 2.5 Pro  •  complex screenshots")
     )
 
@@ -65,27 +77,45 @@ object Prefs {
 
         return if (hasImage) {
             listOf(
-                "gemini-3.1-flash-lite",
+                "gemini-3.8-flash",
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
                 "gemini-3.5-flash",
                 "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-3.1-pro-preview",
+                "gemini-3-flash-preview",
                 "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
                 "gemini-2.5-pro"
             )
         } else if (action == "custom") {
             listOf(
-                CUSTOM_TEXT_MODEL,
+                "gemini-3.8-flash",
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
+                "gemini-3.1-pro-preview",
+                "gemini-3.5-flash",
+                "gemini-3-flash-preview",
                 "gemini-3.5-flash-lite",
-                "gemini-2.5-flash",
+                "gemini-3.1-flash-lite",
                 "gemini-2.5-pro",
-                "gemini-3.1-flash-lite"
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite"
             )
         } else {
             listOf(
-                DEFAULT_TEXT_MODEL,
+                "gemini-3.8-flash",
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
                 "gemini-3.5-flash",
-                "gemini-2.5-flash",
+                "gemini-3.1-pro-preview",
+                "gemini-3-flash-preview",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
                 "gemini-2.5-pro",
-                "gemini-3.1-flash-lite"
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite"
             )
         }
     }
