@@ -260,31 +260,55 @@ class ProcessTextActivity : Activity() {
         }
 
         generate.isEnabled = false
-        val chosenModel = Prefs.resolveModel(this, selectedAction, imageBytes != null)
-        status.text = "Using ${chosenModel.removePrefix("gemini-")}…"
+        val modelCandidates = Prefs.modelsForRequest(this, selectedAction, imageBytes != null)
+        status.text = "Trying ${modelCandidates.first().removePrefix("gemini-")}…"
         executor.execute {
-            try {
-                val output = Api.rewrite(
-                    key,
-                    chosenModel,
-                    sourceText,
-                    selectedAction,
-                    selectedVoice,
-                    selectedProfile,
-                    instructions.text.toString().trim(),
-                    Prefs.style(this),
-                    imageBytes,
-                    imageMimeType
-                )
-                Prefs.recordUsage(this, sourceText.length, output.length)
+            var output: String? = null
+            var usedModel = ""
+            var lastError: Exception? = null
+
+            for ((index, model) in modelCandidates.withIndex()) {
+                if (index > 0) {
+                    runOnUiThread {
+                        status.text = "Trying ${model.removePrefix("gemini-")}…"
+                    }
+                }
+                try {
+                    output = Api.rewrite(
+                        key,
+                        model,
+                        sourceText,
+                        selectedAction,
+                        selectedVoice,
+                        selectedProfile,
+                        instructions.text.toString().trim(),
+                        Prefs.style(this),
+                        imageBytes,
+                        imageMimeType
+                    )
+                    usedModel = model
+                    break
+                } catch (error: Api.GeminiException) {
+                    lastError = error
+                    if (!error.canTryNextModel) break
+                } catch (error: Exception) {
+                    lastError = error
+                    break
+                }
+            }
+
+            if (output != null) {
+                val finishedText = output!!
+                Prefs.recordUsage(this, sourceText.length, finishedText.length)
                 runOnUiThread {
-                    result.setText(output)
-                    status.text = "Ready  •  $chosenModel  •  usage recorded"
+                    result.setText(finishedText)
+                    val fallbackNote = if (usedModel != modelCandidates.first()) "  •  fallback used" else ""
+                    status.text = "Ready  •  ${usedModel.removePrefix("gemini-")}$fallbackNote  •  usage recorded"
                     generate.isEnabled = true
                 }
-            } catch (error: Exception) {
+            } else {
                 runOnUiThread {
-                    status.text = error.message ?: "Request failed"
+                    status.text = lastError?.message ?: "Request failed"
                     generate.isEnabled = true
                 }
             }
