@@ -1,5 +1,15 @@
 package com.axel.aiwriter
 
+class GeminiException(
+    val statusCode: Int,
+    message: String
+) : IllegalStateException(message) {
+    val canTryNextModel: Boolean
+        get() = statusCode == 404 || statusCode == 408 || statusCode == 429 ||
+            statusCode in 500..599 ||
+            (statusCode == 403 && message.orEmpty().contains("quota", ignoreCase = true))
+}
+
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -102,7 +112,7 @@ object Api {
 
         if (connection.responseCode !in 200..299) {
             val error = json.optJSONObject("error")?.optString("message")
-            throw IllegalStateException(error ?: "Gemini request failed (${connection.responseCode})")
+            throw GeminiException(connection.responseCode, error ?: "Gemini request failed (${connection.responseCode})")
         }
 
         val candidates = json.optJSONArray("candidates")
