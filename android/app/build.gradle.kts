@@ -12,6 +12,11 @@ android {
     namespace = "com.axel.aiwriter"
     compileSdk = 35
 
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
     defaultConfig {
         applicationId = "com.axel.aiwriter"
         minSdk = 26
@@ -39,4 +44,8 @@ android {
             }
         }
     }
+}
+
+kotlin {
+    jvmToolchain(17)
 }
