@@ -254,7 +254,7 @@ class ProcessTextActivity : Activity() {
             status.text = "There is no source text or screenshot."
             return
         }
-        if ((selectedAction == "translate" || selectedAction == "custom") && custom.text.toString().isBlank()) {
+        if ((selectedAction == "translate" || selectedAction == "custom") && instructions.text.toString().isBlank()) {
             status.text = "Add the translation target or custom instruction."
             return
         }
