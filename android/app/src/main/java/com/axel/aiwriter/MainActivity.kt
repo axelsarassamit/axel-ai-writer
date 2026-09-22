@@ -97,7 +97,7 @@ class MainActivity : Activity() {
         screenshotModel = modelSpinner(Prefs.IMAGE_MODEL_OPTIONS, Prefs.screenshotModel(this))
         settings.addView(screenshotModel, fieldParams())
         settings.addView(
-            text("Automatic chooses a fast text model for writing and an image-capable model for screenshots.", 12f, muted, false).apply {
+            text("Automatic tries the latest compatible model first, then falls back through the full compatible catalog when a model is unavailable or quota-limited.", 12f, muted, false).apply {
                 setPadding(0, dp(6), 0, dp(14))
             }
         )
