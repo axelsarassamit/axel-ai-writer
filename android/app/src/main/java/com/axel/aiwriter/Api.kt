@@ -4,10 +4,12 @@ class GeminiException(
     val statusCode: Int,
     message: String
 ) : IllegalStateException(message) {
+    private val errorMessage = message
+
     val canTryNextModel: Boolean
         get() = statusCode == 404 || statusCode == 408 || statusCode == 429 ||
             statusCode in 500..599 ||
-            (statusCode == 403 && message.orEmpty().contains("quota", ignoreCase = true))
+            (statusCode == 403 && errorMessage.contains("quota", ignoreCase = true))
 }
 
 import android.util.Base64
