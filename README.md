@@ -45,6 +45,18 @@ To answer a screenshot, take the screenshot and share it to Axel AI Writer, or o
 
 Android apps differ in how they expose or accept `ACTION_PROCESS_TEXT`; when replacement is not supported, Copy still works.
 
+## Automatic builds and releases
+
+GitHub Actions validates the Android project on every pull request and every push to `main`.
+
+Every push to `main` also creates a signed APK build artifact. When `versionName` is new, the workflow creates a permanent GitHub Release named `v<versionName>` and attaches:
+
+- The installable signed APK.
+- A SHA-256 checksum file.
+- GitHub's source ZIP and source tarball.
+
+Use `scripts/publish-version.ps1` to set the next version, commit it and push it. See `RELEASING.md` for the one-time signing-secret setup and release procedure.
+
 ## Default writing profile
 
 The included default profile contains Axel's full voice rules. It is intentionally direct, human and evidence-based. Edit it in the app to make it more personal.
@@ -53,3 +65,4 @@ The included default profile contains Axel's full voice rules. It is intentional
 
 - The key is stored in Android app preferences on this phone.
 - Android can replace selected text only when the source app supports the text-processing replacement contract. Otherwise Copy is the fallback.
+- Release signing credentials are stored only as encrypted GitHub Actions secrets. They are never committed to this repository.
