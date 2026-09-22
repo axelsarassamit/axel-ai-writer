@@ -1,5 +1,11 @@
 package com.axel.aiwriter
 
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
 class GeminiException(
     val statusCode: Int,
     message: String
@@ -11,12 +17,6 @@ class GeminiException(
             statusCode in 500..599 ||
             (statusCode == 403 && errorMessage.contains("quota", ignoreCase = true))
 }
-
-import android.util.Base64
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 object Api {
     fun rewrite(
