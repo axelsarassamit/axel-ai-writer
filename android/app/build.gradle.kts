@@ -21,8 +21,8 @@ android {
         applicationId = "com.axel.aiwriter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10000
-        versionName = "1.0.0"
+        versionCode = 24
+        versionName = "1.5.3"
     }
 
     signingConfigs {

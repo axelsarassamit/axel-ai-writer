@@ -18,7 +18,7 @@ The keystore and passwords must never be committed. The workflow reconstructs th
 From PowerShell at the repository root:
 
 ```powershell
-.\scripts\publish-version.ps1 -Version 1.0.1
+.\scripts\publish-version.ps1 -Version 1.5.4
 ```
 
 The script:
