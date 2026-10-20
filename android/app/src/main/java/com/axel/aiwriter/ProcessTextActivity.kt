@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -62,6 +63,9 @@ class ProcessTextActivity : Activity() {
     private lateinit var result: EditText
     private lateinit var instructions: EditText
     private lateinit var styleContainer: LinearLayout
+    private lateinit var styleSummary: TextView
+    private lateinit var outputPanel: LinearLayout
+    private lateinit var screenScroll: ScrollView
     private lateinit var status: TextView
     private lateinit var generate: Button
     private lateinit var actionSpinner: Spinner
@@ -80,7 +84,7 @@ class ProcessTextActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(10, 16, 28)
+        window.statusBarColor = Color.rgb(11, 16, 24)
         window.navigationBarColor = Color.rgb(5, 9, 17)
 
         readOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
@@ -111,9 +115,14 @@ class ProcessTextActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(22), dp(20), dp(28))
-            setBackgroundColor(Color.rgb(10, 16, 28))
+            setBackgroundColor(Color.rgb(11, 16, 24))
         }
 
+        root.addView(Button(this).apply {
+            text = "‹ Home & settings"
+            isAllCaps = false
+            setOnClickListener { startActivity(Intent(this@ProcessTextActivity, MainActivity::class.java)) }
+        }, buttonParams())
         root.addView(TextView(this).apply {
             text = "Axel AI Writer"
             textSize = 26f
@@ -121,7 +130,7 @@ class ProcessTextActivity : Activity() {
             setTextColor(Color.WHITE)
         })
         root.addView(TextView(this).apply {
-            text = if (imageBytes != null) "Read the screenshot and write the answer I should send." else "Choose what to do, who is writing, and how it should sound."
+            text = if (imageBytes != null) "Read the screenshot and write the answer I should send." else "Your words. Your voice."
             textSize = 15f
             setTextColor(Color.rgb(170, 185, 205))
             setPadding(0, dp(6), 0, dp(18))
@@ -146,38 +155,44 @@ class ProcessTextActivity : Activity() {
         root.addView(actionSpinner, params())
 
         root.addView(sectionLabel("EXTRA INSTRUCTIONS  •  OPTIONAL"))
-        instructions = editBox("", "Add a constraint, target, or special request", 3)
+        instructions = editBox("", "Add a constraint, target, or special request", 2)
         root.addView(instructions, params())
 
-        val styleHeader = TextView(this).apply {
-            text = "VOICE & PROFILE  ▾"
+        styleSummary = TextView(this).apply {
+            text = styleSummaryText()
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(90, 210, 220))
-            setPadding(0, dp(16), 0, dp(8))
+            minHeight = dp(56)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = rounded(Color.rgb(24, 33, 46))
             setOnClickListener {
                 val expanded = styleContainer.visibility != View.VISIBLE
                 styleContainer.visibility = if (expanded) View.VISIBLE else View.GONE
-                text = if (expanded) "VOICE & PROFILE  ▴" else "VOICE & PROFILE  ▾"
+                text = styleSummaryText()
             }
         }
-        root.addView(styleHeader, params())
+        root.addView(styleSummary, buttonParams())
 
         styleContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
         styleContainer.addView(sectionLabel("VOICE  •  WHO IS WRITING"))
-        voiceSpinner = choiceSpinner(voices, selectedVoice) { selectedVoice = it }
+        voiceSpinner = choiceSpinner(voices, selectedVoice) { selectedVoice = it; styleSummary.text = styleSummaryText() }
         styleContainer.addView(voiceSpinner, params())
         styleContainer.addView(sectionLabel("PROFILE  •  HOW IT SHOULD SOUND"))
-        profileSpinner = choiceSpinner(profiles, selectedProfile) { selectedProfile = it }
+        profileSpinner = choiceSpinner(profiles, selectedProfile) { selectedProfile = it; styleSummary.text = styleSummaryText() }
         styleContainer.addView(profileSpinner, params())
         root.addView(styleContainer, params())
 
         generate = Button(this).apply {
-            text = "WRITE WITH GEMINI"
-            setTextColor(Color.WHITE)
+            text = "Generate text"
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(92, 220, 226))
+            setTextColor(Color.rgb(11, 16, 24))
             setOnClickListener { generate() }
         }
         root.addView(generate, buttonParams())
@@ -189,35 +204,42 @@ class ProcessTextActivity : Activity() {
         }
         root.addView(status)
 
-        root.addView(sectionLabel("RESULT"))
+        outputPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        outputPanel.addView(sectionLabel("YOUR FINISHED TEXT"))
         result = editBox("", "Your finished text appears here", 5)
-        root.addView(result, params())
-
-        root.addView(Button(this).apply {
-            text = if (canReplace) "REPLACE SELECTED TEXT" else "COPY RESULT AND CLOSE"
-            setTextColor(Color.WHITE)
+        outputPanel.addView(result, params())
+        outputPanel.addView(Button(this).apply {
+            text = if (canReplace) "Replace selected text" else "Copy & close"
+            isAllCaps = false
             setOnClickListener {
                 val output = result.text.toString().trim()
-                if (output.isBlank()) return@setOnClickListener
-                if (canReplace) {
-                    setResult(RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, output))
-                    finish()
-                } else {
-                    copy(output)
+                if (output.isNotBlank()) {
+                    if (canReplace) setResult(RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, output))
+                    else copy(output)
                     finish()
                 }
             }
         }, buttonParams())
-
-        root.addView(Button(this).apply {
-            text = "COPY ONLY"
+        outputPanel.addView(Button(this).apply {
+            text = "Copy text"
+            isAllCaps = false
             setOnClickListener { result.text.toString().trim().takeIf { it.isNotBlank() }?.let(::copy) }
         }, buttonParams())
+        outputPanel.addView(Button(this).apply {
+            text = "Regenerate"
+            isAllCaps = false
+            setOnClickListener { if (generate.isEnabled) generate() }
+        }, buttonParams())
+        root.addView(outputPanel, params())
 
-        return ScrollView(this).apply {
-            setBackgroundColor(Color.rgb(10, 16, 28))
+        screenScroll = ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(11, 16, 24))
             addView(root)
         }
+        return screenScroll
     }
 
     private fun choiceSpinner(choices: List<Choice>, selectedId: String, onSelected: (String) -> Unit) =
@@ -262,6 +284,11 @@ class ProcessTextActivity : Activity() {
         generate.isEnabled = false
         val modelCandidates = Prefs.modelsForRequest(this, selectedAction, imageBytes != null)
         status.text = "Trying ${modelCandidates.first().removePrefix("gemini-")}…"
+        val action = selectedAction
+        val voice = selectedVoice
+        val profile = selectedProfile
+        val extra = instructions.text.toString().trim()
+        val voiceRules = Prefs.style(this)
         executor.execute {
             var output: String? = null
             var usedModel = ""
@@ -278,11 +305,11 @@ class ProcessTextActivity : Activity() {
                         key,
                         model,
                         sourceText,
-                        selectedAction,
-                        selectedVoice,
-                        selectedProfile,
-                        instructions.text.toString().trim(),
-                        Prefs.style(this),
+                        action,
+                        voice,
+                        profile,
+                        extra,
+                        voiceRules,
                         imageBytes,
                         imageMimeType
                     )
@@ -302,6 +329,8 @@ class ProcessTextActivity : Activity() {
                 Prefs.recordUsage(this, sourceText.length, finishedText.length)
                 runOnUiThread {
                     result.setText(finishedText)
+                    outputPanel.visibility = View.VISIBLE
+                    screenScroll.post { screenScroll.smoothScrollTo(0, outputPanel.top) }
                     val fallbackNote = if (usedModel != modelCandidates.first()) "  •  fallback used" else ""
                     status.text = "Ready  •  ${usedModel.removePrefix("gemini-")}$fallbackNote  •  usage recorded"
                     generate.isEnabled = true
@@ -320,9 +349,24 @@ class ProcessTextActivity : Activity() {
         hint = hintValue
         minLines = lines
         gravity = Gravity.TOP
+        textSize = 17f
+        background = rounded(Color.rgb(24, 33, 46))
         setTextColor(Color.WHITE)
         setHintTextColor(Color.rgb(120, 135, 155))
         setPadding(dp(14), dp(12), dp(14), dp(12))
+    }
+
+    private fun rounded(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(1), Color.rgb(42, 55, 70))
+    }
+
+    private fun styleSummaryText(): String {
+        val voice = voices.first { it.id == selectedVoice }.label
+        val profile = profiles.first { it.id == selectedProfile }.label
+        val arrow = if (::styleContainer.isInitialized && styleContainer.visibility == View.VISIBLE) "▴" else "▾"
+        return "$voice  ·  $profile     $arrow"
     }
 
     private fun sectionLabel(value: String) = TextView(this).apply {
@@ -346,3 +390,4 @@ class ProcessTextActivity : Activity() {
         super.onDestroy()
     }
 }
+

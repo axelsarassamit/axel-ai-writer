@@ -21,8 +21,8 @@ android {
         applicationId = "com.axel.aiwriter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "1.6.1"
+        versionCode = 27
+        versionName = "1.7.0"
     }
 
     signingConfigs {
@@ -49,3 +49,4 @@ android {
 kotlin {
     jvmToolchain(17)
 }
+

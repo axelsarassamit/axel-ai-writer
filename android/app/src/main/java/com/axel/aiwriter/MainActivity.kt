@@ -23,7 +23,7 @@ import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
-    private val bg = Color.rgb(8, 13, 24)
+    private val bg = Color.rgb(11, 16, 24)
     private val panel = Color.rgb(18, 27, 43)
     private val panelSoft = Color.rgb(22, 34, 53)
     private val cyan = Color.rgb(92, 220, 226)
@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var textModel: Spinner
     private lateinit var screenshotModel: Spinner
     private lateinit var style: EditText
+    private val settingsMode get() = intent.getBooleanExtra("settings", false)
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
@@ -57,15 +58,16 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(22), dp(20), dp(34))
         }
 
-        root.addView(text("PERSONAL WRITING TOOL  •  v1.5.3", 11f, cyan, true).apply { letterSpacing = .12f })
+        root.addView(text("YOUR WORDS. YOUR VOICE.", 11f, cyan, true).apply { letterSpacing = .12f })
         root.addView(text("Axel AI Writer", 32f, Color.WHITE, true).apply { setPadding(0, dp(5), 0, 0) })
         root.addView(
-            text("Choose what to do, who is writing, and how it should sound.", 17f, muted, false).apply {
+            text(if (settingsMode) "Models, personal voice, and app updates." else "Write with intention. Sound like yourself.", 17f, muted, false).apply {
                 setPadding(0, dp(8), 0, dp(20))
                 setLineSpacing(0f, 1.08f)
             }
         )
 
+        if (!settingsMode) {
         val meter = card()
         meter.addView(text("TODAY'S USAGE", 11f, cyan, true))
         usageText = text("", 16f, Color.WHITE, true).apply { setPadding(0, dp(7), 0, dp(8)) }
@@ -76,13 +78,19 @@ class MainActivity : Activity() {
         }
         meter.addView(usageBar, LinearLayout.LayoutParams(-1, dp(6)))
         meter.addView(text("Local estimate only. Google controls the real quota.", 12f, muted, false).apply { setPadding(0, dp(7), 0, 0) })
-        meter.addView(smallButton("CHECK GOOGLE QUOTA") { openUrl("https://ai.dev/rate-limit") }, buttonLayout(42, 12))
+        meter.addView(smallButton("CHECK GOOGLE QUOTA") { openUrl("https://ai.dev/rate-limit") }, buttonLayout(48, 12))
         root.addView(meter, cardParams())
 
         root.addView(text("START HERE", 11f, cyan, true).apply { setPadding(0, dp(24), 0, dp(8)) })
-        root.addView(actionCard("Rewrite selected text", "Select or share text from any app", "Defaults to Rewrite + Axel + Natural"))
+        root.addView(actionCard("Write or rewrite", "Paste text, or share it from another app", "Defaults to Rewrite + Axel + Natural"))
         root.addView(actionCard("Answer a screenshot", "Read a message or comment and draft the reply", "Defaults to Answer + Axel + Natural"))
 
+        root.addView(smallButton("Settings & updates") {
+            startActivity(Intent(this, MainActivity::class.java).putExtra("settings", true))
+        }, buttonLayout(52, 16))
+        }
+
+        if (settingsMode) {
         root.addView(text("SETTINGS", 11f, cyan, true).apply { setPadding(0, dp(26), 0, dp(8)) })
         val settings = card()
         settings.addView(label("GEMINI API KEY"))
@@ -106,8 +114,16 @@ class MainActivity : Activity() {
         style = field("Axel's personal voice rules", false, Prefs.style(this), 9)
         settings.addView(style, fieldParams())
         settings.addView(text("These rules apply only when Voice is set to Axel.", 12f, muted, false).apply { setPadding(0, dp(6), 0, 0) })
-        settings.addView(smallButton("SAVE SETTINGS") { saveSettings() }, buttonLayout(46, 14))
+        settings.addView(smallButton("SAVE SETTINGS") { saveSettings() }, buttonLayout(52, 14))
         root.addView(settings, cardParams())
+        val updates = card()
+        val info = packageManager.getPackageInfo(packageName, 0)
+        updates.addView(label("APP UPDATES"))
+        updates.addView(text("Installed: ${info.versionName}", 16f, Color.WHITE, true))
+        updates.addView(smallButton("CHECK FOR UPDATES") { AppUpdates.check(this) }, buttonLayout(52, 12))
+        updates.addView(text("Updates keep your saved settings. Android asks before installation.", 13f, muted, false))
+        root.addView(updates, cardParams())
+        }
 
         root.addView(
             text("If an app cannot replace selected text, share it to Axel instead. The result can always be copied back.", 13f, muted, false).apply {
@@ -126,7 +142,7 @@ class MainActivity : Activity() {
         box.addView(text(hint, 12f, cyan, false))
         box.setOnClickListener {
             if (title.startsWith("Answer")) pickScreenshot()
-            else Toast.makeText(this, "Select text, tap Share, then choose Axel AI Writer", Toast.LENGTH_LONG).show()
+            else startActivity(Intent(this, ProcessTextActivity::class.java))
         }
         return box.apply { isClickable = true }
     }
@@ -228,3 +244,4 @@ class MainActivity : Activity() {
         }
     }
 }
+
