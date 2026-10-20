@@ -337,6 +337,11 @@ class ProcessTextActivity : Activity() {
                 }
             } else {
                 runOnUiThread {
+                    val incomplete = lastError as? IncompleteGeneration
+                    if (incomplete != null && incomplete.partialText.isNotBlank()) {
+                        result.setText(incomplete.partialText)
+                        outputPanel.visibility = View.VISIBLE
+                    }
                     status.text = lastError?.message ?: "Request failed"
                     generate.isEnabled = true
                 }

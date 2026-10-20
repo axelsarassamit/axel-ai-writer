@@ -18,6 +18,8 @@ class GeminiException(
             (statusCode == 403 && errorMessage.contains("quota", ignoreCase = true))
 }
 
+class IncompleteGeneration(val partialText: String) : IllegalStateException("The model reached its output limit. This draft is incomplete; regenerate or process the source in sections.")
+
 object Api {
     fun rewrite(
         apiKey: String,
@@ -49,7 +51,7 @@ object Api {
             "fix_english" -> "Only correct spelling, grammar and awkward English. Be conservative. Do not rewrite working sentences or change the voice."
             "translate" -> "Translate only as requested in the additional instruction. Preserve meaning, facts, formatting and tone."
             "custom" -> "Follow the additional instruction exactly while preserving all source facts."
-            else -> "Genuinely rewrite the source. Use new wording and new sentence structure while preserving its meaning, facts and intent. Do not answer, expand or summarize it."
+            else -> "Genuinely rewrite the source. Use new wording and new sentence structure while preserving its meaning, facts and intent. Do not answer or summarize it. Preserve every substantive point, example, qualification and paragraph. Keep approximately the source length unless the additional instruction explicitly requests a different length."
         }
 
         val voiceInstruction = when (voice) {
@@ -79,6 +81,7 @@ object Api {
             appendLine("Preserve names, numbers, facts, links, meaning and intent. Never invent details.")
             appendLine("The selected Profile controls tone and overrides any conflicting generic style preference, but it must not change facts or intent.")
             appendLine("Action: $actionInstruction")
+            appendLine("Short sentences are a style preference, not an instruction to produce a short response. Do not omit details to satisfy a voice or profile. Only the Make shorter action or an explicit additional instruction requests brevity. For Answer, fully address the message without inventing facts about the user.")
             appendLine("Voice: $voiceInstruction")
             appendLine(profileInstruction)
             if (customInstruction.isNotBlank()) appendLine("Additional instruction: $customInstruction")
@@ -98,13 +101,20 @@ object Api {
             )
         }
 
+        val generation = JSONObject().put("maxOutputTokens", 16384).put("temperature", 0.7)
+        if (model.startsWith("gemini-3")) {
+            generation.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+        } else if (model.startsWith("gemini-2.5")) {
+            generation.put("thinkingConfig", JSONObject().put("thinkingBudget", 512))
+        }
+
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))))
             .put(
                 "contents",
                 JSONArray().put(JSONObject().put("role", "user").put("parts", contentParts))
             )
-            .put("generationConfig", JSONObject().put("maxOutputTokens", 1200).put("temperature", 0.7))
+            .put("generationConfig", generation)
             .toString()
 
         connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -120,13 +130,19 @@ object Api {
         val candidates = json.optJSONArray("candidates")
             ?: throw IllegalStateException("Gemini returned no candidates")
         val output = mutableListOf<String>()
-        for (i in 0 until candidates.length()) {
+        var truncated = false
+        for (i in 0 until minOf(1, candidates.length())) {
+            if (candidates.optJSONObject(i)?.optString("finishReason") == "MAX_TOKENS") truncated = true
             val parts = candidates.optJSONObject(i)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
             for (j in 0 until parts.length()) {
-                parts.optJSONObject(j)?.optString("text", "")?.trim()?.takeIf { it.isNotBlank() }?.let(output::add)
+                val part = parts.optJSONObject(j) ?: continue
+                if (!part.optBoolean("thought", false)) part.optString("text", "").trim().takeIf { it.isNotBlank() }?.let(output::add)
             }
         }
-        return output.joinToString("\n").trim()
+        val finished = output.joinToString("\n").trim()
+        if (truncated) throw IncompleteGeneration(finished)
+        return finished
             .ifBlank { throw IllegalStateException("Gemini returned no text") }
     }
 }
+
