@@ -78,3 +78,16 @@ See `RELEASING.md` and `scripts/publish-version.ps1` for the release process.
 - Do not distribute an APK from a phone that has a personal API key configured; configuration is not embedded into built APKs.
 
 See `CHANGELOG.md` for the completed version history.
+
+## Licensing
+
+Original source code and original project materials are protected under
+[LICENSE](LICENSE). Official releases supplied with these terms may be used
+without a license fee for personal, noncommercial use under [EULA.md](EULA.md).
+Source reuse, redistribution and commercial or organizational application use
+require separate permission, except where another applicable license or law
+permits them.
+
+[Third-party notices](THIRD_PARTY_NOTICES.md) and bundled component licenses
+remain applicable. These terms do not revoke earlier grants or limit rights
+provided by third-party licenses.
