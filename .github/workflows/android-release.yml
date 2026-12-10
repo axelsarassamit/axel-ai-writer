@@ -41,15 +41,18 @@ jobs:
         run: ./android/gradlew --project-dir android :app:lintDebug
 
       - name: Build debug APK
-        run: ./android/gradlew --project-dir android :app:assembleDebug
+        run: |
+          ./android/gradlew --project-dir android :app:assembleDebug
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload debug APK
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: axel-ai-writer-debug-${{ github.sha }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 7
 
   release:
     name: Build signed release APK
@@ -128,12 +131,13 @@ jobs:
           echo "checksum=$release_apk.sha256" >> "$GITHUB_OUTPUT"
 
       - name: Upload signed APK build artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: axel-ai-writer-${{ steps.version.outputs.tag }}-${{ github.sha }}
           path: dist/
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 7
 
       - name: Check whether version is already released
         id: existing
