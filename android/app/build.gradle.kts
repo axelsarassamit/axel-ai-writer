@@ -21,8 +21,8 @@ android {
         applicationId = "com.axel.aiwriter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.7.1"
+        versionCode = 29
+        versionName = "1.8.0"
     }
 
     signingConfigs {
@@ -38,15 +38,32 @@ android {
 
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             if (!releaseKeystorePath.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
     }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = true
+        disable += setOf("GradleDependency", "AndroidGradlePluginVersion")
+    }
 }
 
 kotlin {
-    jvmToolchain(17)
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+}

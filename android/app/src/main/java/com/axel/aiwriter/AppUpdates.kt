@@ -35,7 +35,8 @@ object AppUpdates {
                                 .setTitle("Check private releases")
                                 .setMessage("This repository requires GitHub sign-in. Open the latest release in your browser, then download its APK and tap Update. Your installed version is ${installedVersion(activity)}.")
                                 .setPositiveButton("Open releases") { _, _ -> open(activity, RELEASES) }
-                                .setNegativeButton("Cancel", null).show()
+                                .setNegativeButton("Cancel", null)
+                                .show()
                         }
                     }
                 } else {
@@ -44,44 +45,92 @@ object AppUpdates {
                     val latest = release.getString("tag_name").removePrefix("v")
                     val installed = installedVersion(activity)
                     val newer = compareVersions(latest, installed) > 0
+                    val releaseNotes = release.optString("body", "").trim()
+                        .take(360)
+                        .let { if (it.length == 360) "$it…" else it }
+                    val apkUrl = findApkDownloadUrl(release) ?: RELEASES
+
                     activity.runOnUiThread {
                         if (!activity.isFinishing && !activity.isDestroyed) {
+                            val message = if (newer) {
+                                buildString {
+                                    append("Installed: $installed\nLatest: $latest")
+                                    if (releaseNotes.isNotBlank()) {
+                                        append("\n\nWhat's new:\n$releaseNotes")
+                                    }
+                                    append("\n\nDownload the signed APK and choose Update. Your settings and trained voices are kept.")
+                                }
+                            } else {
+                                "Installed: $installed\nLatest release: $latest"
+                            }
+
                             val dialog = AlertDialog.Builder(activity)
                                 .setTitle(if (newer) "Update available: $latest" else "You're up to date")
-                                .setMessage(if (newer) "Installed: $installed\nDownload the signed APK from the release page and choose Update. Your settings are kept." else "Installed: $installed\nLatest release: $latest")
+                                .setMessage(message)
                                 .setNegativeButton("Close", null)
-                            if (newer) dialog.setPositiveButton("Download update") { _, _ -> open(activity, RELEASES) }
+                            if (newer) {
+                                dialog.setPositiveButton("Download APK") { _, _ -> open(activity, apkUrl) }
+                                if (apkUrl != RELEASES) {
+                                    dialog.setNeutralButton("Release page") { _, _ -> open(activity, RELEASES) }
+                                }
+                            }
                             dialog.show()
                         }
                     }
                 }
-            } catch (error: Exception) {
+            } catch (_: Exception) {
                 activity.runOnUiThread {
                     if (!activity.isFinishing && !activity.isDestroyed) {
-                        AlertDialog.Builder(activity).setTitle("Couldn't check for updates")
+                        AlertDialog.Builder(activity)
+                            .setTitle("Couldn't check for updates")
                             .setMessage("Check your connection and try again. You can also open the release page.")
                             .setPositiveButton("Open releases") { _, _ -> open(activity, RELEASES) }
-                            .setNegativeButton("Close", null).show()
+                            .setNegativeButton("Close", null)
+                            .show()
                     }
                 }
             } finally {
-                connection?.disconnect()
+                runCatching { connection?.disconnect() }
                 checking = false
             }
         }.start()
     }
 
-    private fun installedVersion(activity: Activity) = activity.packageManager
-        .getPackageInfo(activity.packageName, 0).versionName ?: "0.0.0"
+    private fun findApkDownloadUrl(release: JSONObject): String? {
+        val assets = release.optJSONArray("assets") ?: return null
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val url = asset.optString("browser_download_url", "")
+            if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
+                return url
+            }
+        }
+        return null
+    }
+
+    private fun installedVersion(activity: Activity) = activity.appVersionName()
 
     internal fun compareVersions(left: String, right: String): Int {
-        val a = left.split('.').map { it.toIntOrNull() ?: 0 }
-        val b = right.split('.').map { it.toIntOrNull() ?: 0 }
-        for (i in 0 until maxOf(a.size, b.size)) {
-            val difference = (a.getOrElse(i) { 0 }).compareTo(b.getOrElse(i) { 0 })
+        val (leftNums, leftPre) = parseVersionParts(left)
+        val (rightNums, rightPre) = parseVersionParts(right)
+        for (i in 0 until maxOf(leftNums.size, rightNums.size)) {
+            val difference = leftNums.getOrElse(i) { 0 }.compareTo(rightNums.getOrElse(i) { 0 })
             if (difference != 0) return difference
         }
-        return 0
+        return when {
+            leftPre.isEmpty() && rightPre.isNotEmpty() -> 1
+            leftPre.isNotEmpty() && rightPre.isEmpty() -> -1
+            else -> leftPre.compareTo(rightPre)
+        }
+    }
+
+    private fun parseVersionParts(raw: String): Pair<List<Int>, String> {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V").substringBefore('+')
+        val core = cleaned.substringBefore('-')
+        val pre = if ('-' in cleaned) cleaned.substringAfter('-').lowercase() else ""
+        val numbers = core.split('.').map { it.toIntOrNull() ?: 0 }
+        return numbers to pre
     }
 
     private fun open(activity: Activity, url: String) {

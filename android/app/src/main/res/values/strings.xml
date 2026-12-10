@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Axel AI Writer</string>
+    <string name="voice_studio_label">Voice Studio</string>
 </resources>

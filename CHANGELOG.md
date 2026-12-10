@@ -1,12 +1,33 @@
 # Changelog
 
-Completed Axel AI Writer milestones recovered from the project delivery record.
+Completed Axel AI Writer milestones recorded in the project delivery history.
+
+## 1.8.0
+
+- **Voice Studio & AI Plugin Add-on:** Train custom voices from writing samples, adjust 1–5 Trait Dials, refine rules iteratively, test live in a Voice Sandbox, and export `.axelvoice.json` (`axel.voice-pack.v1`), `SKILL.md`, `VOICE_RULES.md`, or connect from companion AI plugins via `PICK_VOICE` / `TRAIN_VOICE` intents.
+- **Obsidian Editorial UI Redesign:** Integrated Nano Banana hero banner and Voice Studio emblem, unified dark `UiKit` styling, custom dark selector dialogs, Android 15 edge-to-edge `WindowInsets`, adaptive icon + monochrome layer, and rotation state preservation.
+- **Live SSE Streaming & Workflow Upgrades:** Streaming generation with Cancel button, 1-tap Action and Translate language chips, session draft history, 1-tap Refine strip, "Teach active voice from this draft", and workflow defaults.
+- **Security, Stability & Telemetry:** Android Keystore AES-256-GCM encryption + backup exclusion rules for API keys, safe EXIF-aware screenshot downscaling, `GET /v1beta/models` key verification & 24h 404 fallback caching, real `usageMetadata` token tracking, R8 release shrinking, Gradle wrapper, unit tests, and CI Lint checks.
+
+## 1.7.1
+
+- Preserved full rewrite length across multi-paragraph sources and added `MAX_TOKENS` incomplete-output detection (`IncompleteGeneration`).
+
+## 1.7.0
+
+- Focused Writer redesign and in-app GitHub release update checks (`AppUpdates`).
+
+## 1.6.1
+
+- Documented and expanded the automatic model fallback catalog.
+
+## 1.6.0
+
+- Added compatible Gemini models through 3.8, automatic quota/availability model fallback chains, optional instruction validation fixes, and compact style controls.
 
 ## 1.5.3
 
-- Added Android Share-sheet support for text.
-- Accepts shared `text/plain`, `text/html`, and other `text/*` content.
-- Reads shared text from Android `EXTRA_TEXT`.
+- Added Android Share-sheet support for text (`text/plain`, `text/html`, `text/*`) via `EXTRA_TEXT`.
 - Shared text defaults to Rewrite; shared screenshots default to Answer.
 
 ## 1.5.2
@@ -17,62 +38,37 @@ Completed Axel AI Writer milestones recovered from the project delivery record.
 
 - Reorganized the workflow into independent Action, Voice, and Profile choices.
 - Added Voices: Axel, Standard, Gen X, Millennial, Gen-Z, and Teenager.
-- Made every Profile available with every Voice.
 - Limited Axel's saved personal writing rules to the Axel Voice.
 
 ## 1.4.1
 
 - Made Rewrite perform a genuine rewrite with different wording and sentence structure.
-- Kept Fix English conservative.
-- Strengthened Poetical, Political, and Comedian profile effects.
-- Kept the source language locked unless Translate is selected.
+- Kept Fix English conservative, strengthened profiles, and locked source language unless Translate is selected.
 
 ## 1.4.0
 
-- Separated the requested Action from the writing Profile.
-- Added Poetical, Political, and Comedian profiles.
-- Prevented profiles from changing source meaning or facts.
-- Removed placeholder text from screenshot requests.
+- Separated Action from writing Profile and added Poetical, Political, and Comedian profiles.
 
 ## 1.3.0
 
 - Added Axel natural, Gen-Z, Millennial, Teenager, Hopeless, In love, and Romantic profiles.
-- Enabled profiles for both rewriting and answering.
 
 ## 1.2.5
 
-- Set selected text to default to Rewrite.
-- Set screenshots to default to Answer.
-- Prevented rewrite actions from answering or expanding the source.
+- Defaulted selected text to Rewrite and screenshots to Answer.
 
 ## 1.2.4
 
-- Added a dedicated Android text-selection entry point for plain-text and HTML selections.
+- Added dedicated Android text-selection entry point for plain-text and HTML selections.
 
 ## 1.2.3
 
-- Established a stable signing identity for installable updates.
-- Restored plain-text and HTML process-text support.
-
-## 1.2.1
-
-- Broadened Android text-selection MIME matching.
+- Established stable release signing identity.
 
 ## 1.2.0
 
-- Added separate model choices for text and screenshots.
-- Added safe migration from the previous single-model preference.
-- Added automatic task-based routing for text, custom instructions, and screenshots.
+- Added separate model choices for text and screenshots with migration and task-based routing.
 
 ## 1.0.0
 
-- Added automatic Gemini model routing, the main app UI, branded presentation, screenshot answering, selected-text replacement, local usage estimates, and direct Gemini access.
-
-## Earlier completed milestones
-
-- Direct Gemini API integration and editable Axel voice rules.
-- Screenshot answering and selected-text replies.
-- Dark UI and local token/request estimates.
-- Compatible Gemini model selection.
-
-Historical entries document completed behavior. GitHub release binaries are published only when they are rebuilt and verified from the corresponding committed source; this avoids presenting a later build as an older version.
+- Initial public milestone with Gemini integration, editable Axel voice rules, screenshot answering, selected-text replacement, and local usage estimates.

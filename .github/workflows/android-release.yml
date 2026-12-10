@@ -34,8 +34,14 @@ jobs:
           gradle-version: "8.10.2"
           cache-provider: basic
 
+      - name: Run unit tests
+        run: ./android/gradlew --project-dir android :app:testDebugUnitTest
+
+      - name: Run Android lint
+        run: ./android/gradlew --project-dir android :app:lintDebug
+
       - name: Build debug APK
-        run: gradle --project-dir android :app:assembleDebug
+        run: ./android/gradlew --project-dir android :app:assembleDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -102,7 +108,7 @@ jobs:
           echo "ANDROID_KEYSTORE_PATH=$keystore_path" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
-        run: gradle --project-dir android :app:assembleRelease
+        run: ./android/gradlew --project-dir android :app:assembleRelease
 
       - name: Verify and package APK
         id: package

@@ -1,238 +1,848 @@
 package com.axel.aiwriter
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private val bg = Color.rgb(11, 16, 24)
-    private val panel = Color.rgb(18, 27, 43)
-    private val panelSoft = Color.rgb(22, 34, 53)
-    private val cyan = Color.rgb(92, 220, 226)
-    private val muted = Color.rgb(158, 177, 200)
-
-    private lateinit var usageText: TextView
-    private lateinit var usageBar: ProgressBar
-    private lateinit var apiKey: EditText
-    private lateinit var textModel: Spinner
-    private lateinit var screenshotModel: Spinner
-    private lateinit var style: EditText
+    private val executor = Executors.newSingleThreadExecutor()
     private val settingsMode get() = intent.getBooleanExtra("settings", false)
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    // Home views
+    private var onboardingCard: LinearLayout? = null
+    private lateinit var heroStatusBadge: TextView
+    private lateinit var heroVoiceBadge: TextView
+    private lateinit var usageText: TextView
+    private lateinit var usageBreakdown: TextView
+    private lateinit var usageBar: ProgressBar
+    private lateinit var routingText: TextView
+    private lateinit var voiceCountBadge: TextView
+
+    // Settings views & state
+    private lateinit var apiKeyField: EditText
+    private lateinit var keyToggleChip: TextView
+    private lateinit var verifyStatus: TextView
+    private lateinit var textModelRow: UiKit.SelectorHandle
+    private lateinit var screenshotModelRow: UiKit.SelectorHandle
+    private lateinit var defaultVoiceRow: UiKit.SelectorHandle
+    private lateinit var defaultProfileRow: UiKit.SelectorHandle
+    private lateinit var rememberToggle: UiKit.ToggleHandle
+    private lateinit var autoGenerateToggle: UiKit.ToggleHandle
+    private lateinit var styleField: EditText
+    private lateinit var modelSyncBadge: TextView
+
+    private var selectedTextModel = Prefs.AUTO_MODEL
+    private var selectedScreenshotModel = Prefs.AUTO_MODEL
+    private var selectedDefaultVoice = "axel"
+    private var selectedDefaultProfile = "natural"
+    private var keyVisible = false
+
+    private fun dp(value: Int) = UiKit.dp(this, value)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = bg
-        window.navigationBarColor = Color.rgb(5, 9, 17)
-        setContentView(buildScreen())
+
+        selectedTextModel = savedInstanceState?.getString(STATE_TEXT_MODEL) ?: Prefs.textModel(this)
+        selectedScreenshotModel = savedInstanceState?.getString(STATE_SCREENSHOT_MODEL) ?: Prefs.screenshotModel(this)
+        selectedDefaultVoice = savedInstanceState?.getString(STATE_DEFAULT_VOICE) ?: Prefs.defaultVoice(this)
+        selectedDefaultProfile = savedInstanceState?.getString(STATE_DEFAULT_PROFILE) ?: Prefs.defaultProfile(this)
+        keyVisible = savedInstanceState?.getBoolean(STATE_KEY_VISIBLE, false) ?: false
+
+        val root = buildScreen(savedInstanceState)
+        setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshUsage()
+        refreshHomeState()
     }
 
-    private fun buildScreen(): View {
-        val scroll = ScrollView(this).apply { setBackgroundColor(bg) }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(22), dp(20), dp(34))
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (settingsMode && ::apiKeyField.isInitialized) {
+            outState.putString(STATE_API_KEY, apiKeyField.text.toString())
+            outState.putString(STATE_TEXT_MODEL, selectedTextModel)
+            outState.putString(STATE_SCREENSHOT_MODEL, selectedScreenshotModel)
+            outState.putString(STATE_DEFAULT_VOICE, selectedDefaultVoice)
+            outState.putString(STATE_DEFAULT_PROFILE, selectedDefaultProfile)
+            outState.putBoolean(STATE_REMEMBER_STYLE, rememberToggle.checked)
+            outState.putBoolean(STATE_AUTO_GEN, autoGenerateToggle.checked)
+            outState.putString(STATE_STYLE, styleField.text.toString())
+            outState.putBoolean(STATE_KEY_VISIBLE, keyVisible)
         }
+    }
 
-        root.addView(text("YOUR WORDS. YOUR VOICE.", 11f, cyan, true).apply { letterSpacing = .12f })
-        root.addView(text("Axel AI Writer", 32f, Color.WHITE, true).apply { setPadding(0, dp(5), 0, 0) })
-        root.addView(
-            text(if (settingsMode) "Models, personal voice, and app updates." else "Write with intention. Sound like yourself.", 17f, muted, false).apply {
-                setPadding(0, dp(8), 0, dp(20))
-                setLineSpacing(0f, 1.08f)
-            }
-        )
-
-        if (!settingsMode) {
-        val meter = card()
-        meter.addView(text("TODAY'S USAGE", 11f, cyan, true))
-        usageText = text("", 16f, Color.WHITE, true).apply { setPadding(0, dp(7), 0, dp(8)) }
-        meter.addView(usageText)
-        usageBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 20
-            progressTintList = ColorStateList.valueOf(cyan)
-        }
-        meter.addView(usageBar, LinearLayout.LayoutParams(-1, dp(6)))
-        meter.addView(text("Local estimate only. Google controls the real quota.", 12f, muted, false).apply { setPadding(0, dp(7), 0, 0) })
-        meter.addView(smallButton("CHECK GOOGLE QUOTA") { openUrl("https://ai.dev/rate-limit") }, buttonLayout(48, 12))
-        root.addView(meter, cardParams())
-
-        root.addView(text("START HERE", 11f, cyan, true).apply { setPadding(0, dp(24), 0, dp(8)) })
-        root.addView(actionCard("Write or rewrite", "Paste text, or share it from another app", "Defaults to Rewrite + Axel + Natural"))
-        root.addView(actionCard("Answer a screenshot", "Read a message or comment and draft the reply", "Defaults to Answer + Axel + Natural"))
-
-        root.addView(smallButton("Settings & updates") {
-            startActivity(Intent(this, MainActivity::class.java).putExtra("settings", true))
-        }, buttonLayout(52, 16))
-        }
+    private fun buildScreen(savedInstanceState: Bundle?): View {
+        val scroll = ScrollView(this).apply { setBackgroundColor(UiKit.BG) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         if (settingsMode) {
-        root.addView(text("SETTINGS", 11f, cyan, true).apply { setPadding(0, dp(26), 0, dp(8)) })
-        val settings = card()
-        settings.addView(label("GEMINI API KEY"))
-        apiKey = field("Paste a key from Google AI Studio", true, Prefs.apiKey(this))
-        settings.addView(apiKey, fieldParams())
-        settings.addView(text("Stored on this phone and sent directly to Gemini.", 12f, muted, false).apply { setPadding(0, dp(6), 0, dp(14)) })
-
-        settings.addView(label("TEXT MODEL"))
-        textModel = modelSpinner(Prefs.TEXT_MODEL_OPTIONS, Prefs.textModel(this))
-        settings.addView(textModel, fieldParams())
-        settings.addView(label("SCREENSHOT MODEL"))
-        screenshotModel = modelSpinner(Prefs.IMAGE_MODEL_OPTIONS, Prefs.screenshotModel(this))
-        settings.addView(screenshotModel, fieldParams())
-        settings.addView(
-            text("Automatic tries the latest compatible model first, then falls back through the full compatible catalog when a model is unavailable or quota-limited.", 12f, muted, false).apply {
-                setPadding(0, dp(6), 0, dp(14))
-            }
-        )
-
-        settings.addView(label("AXEL VOICE RULES"))
-        style = field("Axel's personal voice rules", false, Prefs.style(this), 9)
-        settings.addView(style, fieldParams())
-        settings.addView(text("These rules apply only when Voice is set to Axel.", 12f, muted, false).apply { setPadding(0, dp(6), 0, 0) })
-        settings.addView(smallButton("SAVE SETTINGS") { saveSettings() }, buttonLayout(52, 14))
-        root.addView(settings, cardParams())
-        val updates = card()
-        val info = packageManager.getPackageInfo(packageName, 0)
-        updates.addView(label("APP UPDATES"))
-        updates.addView(text("Installed: ${info.versionName}", 16f, Color.WHITE, true))
-        updates.addView(smallButton("CHECK FOR UPDATES") { AppUpdates.check(this) }, buttonLayout(52, 12))
-        updates.addView(text("Updates keep your saved settings. Android asks before installation.", 13f, muted, false))
-        root.addView(updates, cardParams())
+            buildSettingsContent(root, savedInstanceState)
+        } else {
+            buildHomeContent(root)
         }
 
-        root.addView(
-            text("If an app cannot replace selected text, share it to Axel instead. The result can always be copied back.", 13f, muted, false).apply {
-                setPadding(dp(2), dp(18), dp(2), 0)
-                setLineSpacing(0f, 1.08f)
-            }
-        )
         scroll.addView(root)
+        UiKit.applyEdgeToEdge(this, scroll, root)
         return scroll
     }
 
-    private fun actionCard(title: String, subtitle: String, hint: String): View {
-        val box = card()
-        box.addView(text(title, 18f, Color.WHITE, true))
-        box.addView(text(subtitle, 14f, muted, false).apply { setPadding(0, dp(4), 0, dp(10)) })
-        box.addView(text(hint, 12f, cyan, false))
-        box.setOnClickListener {
-            if (title.startsWith("Answer")) pickScreenshot()
-            else startActivity(Intent(this, ProcessTextActivity::class.java))
+    private fun buildHomeContent(root: LinearLayout) {
+        // Hero Banner with Nano Banana artwork
+        val heroCard = FrameLayout(this).apply {
+            background = UiKit.roundedBox(this@MainActivity, UiKit.SURFACE, UiKit.BORDER, 22, 1)
+            clipToOutline = true
         }
-        return box.apply { isClickable = true }
-    }
-
-    private fun pickScreenshot() {
-        startActivityForResult(
-            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "image/*"
+        heroCard.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.bg_hero_banner)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                contentDescription = "Axel AI Writer studio artwork"
             },
-            42
+            FrameLayout.LayoutParams(-1, -1)
+        )
+        heroCard.addView(
+            View(this).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(
+                        Color.argb(238, 7, 11, 18),
+                        Color.argb(182, 7, 11, 18),
+                        Color.argb(80, 7, 11, 18)
+                    )
+                )
+            },
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
+        val heroOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+
+            val topRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val brandBadge = FrameLayout(this@MainActivity).apply {
+                    background = UiKit.roundedBox(this@MainActivity, UiKit.BG, UiKit.BORDER, 6, 1)
+                    clipToOutline = true
+                    addView(
+                        ImageView(this@MainActivity).apply {
+                            setImageResource(R.drawable.ic_axel_writer)
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            contentDescription = "Axel logo"
+                        },
+                        FrameLayout.LayoutParams(-1, -1)
+                    )
+                }
+                addView(brandBadge, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
+                addView(
+                    UiKit.eyebrow(this@MainActivity, "YOUR WORDS · YOUR VOICE"),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                addView(UiKit.badge(this@MainActivity, "v${appVersionName()}"))
+            }
+            addView(topRow)
+
+            addView(UiKit.heading(this@MainActivity, "Axel AI Writer", 29f).apply {
+                setPadding(0, dp(8), 0, 0)
+            })
+            addView(UiKit.body(this@MainActivity, "Write with intention. Sound like yourself.", 14f, UiKit.TEXT_SECONDARY).apply {
+                setPadding(0, dp(4), 0, dp(14))
+            })
+
+            val pillRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            heroStatusBadge = UiKit.badge(this@MainActivity, "")
+            heroVoiceBadge = UiKit.badge(
+                this@MainActivity,
+                "",
+                textColor = UiKit.VIOLET,
+                bgColor = UiKit.VIOLET_TINT,
+                strokeColor = Color.argb(90, 155, 140, 255)
+            )
+            pillRow.addView(heroStatusBadge, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+            pillRow.addView(heroVoiceBadge)
+            addView(pillRow)
+        }
+        heroCard.addView(heroOverlay, FrameLayout.LayoutParams(-1, -2))
+        root.addView(heroCard, cardParams(bottomDp = 12))
+
+        // First-run API key prompt (hidden once key is configured)
+        val setup = UiKit.card(
+            this,
+            fillColor = UiKit.SURFACE_ELEVATED,
+            strokeColor = Color.argb(120, 255, 181, 71)
+        ).apply {
+            addView(UiKit.eyebrow(this@MainActivity, "QUICK SETUP REQUIRED", UiKit.AMBER))
+            addView(UiKit.body(this@MainActivity, "Connect your Gemini API key", 17f, UiKit.TEXT_PRIMARY, true).apply {
+                setPadding(0, dp(6), 0, dp(4))
+            })
+            addView(UiKit.body(this@MainActivity, "Your key stays encrypted in Android Keystore on this device and calls Gemini directly.", 13f))
+            val btnRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(12), 0, 0)
+            }
+            btnRow.addView(
+                UiKit.primaryButton(this@MainActivity, "Add API key", UiKit.AMBER, UiKit.CYAN_DARK, 44) {
+                    openSettings()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+            )
+            btnRow.addView(
+                UiKit.secondaryButton(this@MainActivity, "Get Gemini key", heightDp = 44) {
+                    safeOpenUrl("https://aistudio.google.com/apikey")
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            addView(btnRow)
+        }
+        onboardingCard = setup
+        root.addView(setup, cardParams(bottomDp = 12))
+
+        root.addView(UiKit.eyebrow(this, "WRITING WORKSPACE").apply { setPadding(dp(2), dp(6), 0, dp(8)) })
+
+        root.addView(
+            actionCard(
+                title = "Write or rewrite",
+                subtitle = "Paste text, or highlight & share from any app",
+                badgeLabel = "STREAMING STUDIO",
+                badgeColor = UiKit.CYAN,
+                badgeTint = UiKit.CYAN_TINT
+            ) {
+                startActivity(Intent(this, ProcessTextActivity::class.java))
+            },
+            cardParams(bottomDp = 10)
+        )
+
+        root.addView(
+            actionCard(
+                title = "Answer a screenshot",
+                subtitle = "Read a message or chat image and draft your reply",
+                badgeLabel = "VISION READY",
+                badgeColor = UiKit.EMERALD,
+                badgeTint = UiKit.EMERALD_TINT
+            ) {
+                pickScreenshot()
+            },
+            cardParams(bottomDp = 10)
+        )
+
+        // Featured Voice Studio & Plugin Add-on Card with Nano Banana Emblem
+        val studioCard = UiKit.gradientCard(this).apply {
+            background = UiKit.rippleBox(
+                this@MainActivity,
+                fillColor = UiKit.SURFACE_ELEVATED,
+                strokeColor = Color.argb(120, 155, 140, 255),
+                radiusDp = 18,
+                strokeDp = 1,
+                rippleColor = Color.argb(54, 155, 140, 255)
+            )
+            isClickable = true
+            isFocusable = true
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val emblemFrame = FrameLayout(this@MainActivity).apply {
+                background = UiKit.roundedBox(this@MainActivity, UiKit.BG, Color.argb(110, 155, 140, 255), 14, 1)
+                clipToOutline = true
+                addView(
+                    ImageView(this@MainActivity).apply {
+                        setImageResource(R.drawable.img_voice_studio)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        contentDescription = "Voice Studio emblem"
+                    },
+                    FrameLayout.LayoutParams(-1, -1)
+                )
+            }
+            row.addView(emblemFrame, LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(14) })
+
+            val textCol = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                val header = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(
+                        UiKit.eyebrow(this@MainActivity, "AI PLUGIN ADD-ON", UiKit.VIOLET),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                    voiceCountBadge = UiKit.badge(
+                        this@MainActivity,
+                        "1 voice",
+                        textColor = UiKit.VIOLET,
+                        bgColor = UiKit.VIOLET_TINT,
+                        strokeColor = Color.argb(90, 155, 140, 255)
+                    )
+                    addView(voiceCountBadge)
+                }
+                addView(header)
+                addView(UiKit.body(this@MainActivity, "Voice Studio & Trainer", 17f, UiKit.TEXT_PRIMARY, true).apply {
+                    setPadding(0, dp(4), 0, dp(2))
+                })
+                addView(UiKit.body(this@MainActivity, "Train custom voices from your samples & export Voice Packs or SKILL.md for your AI plugin.", 13f))
+            }
+            row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(row)
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, VoiceStudioActivity::class.java))
+            }
+        }
+        root.addView(studioCard, cardParams(bottomDp = 12))
+
+        // Daily Telemetry Card
+        val meter = UiKit.card(this)
+        val meterHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                UiKit.eyebrow(this@MainActivity, "TODAY'S TELEMETRY"),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            addView(
+                UiKit.chip(this@MainActivity, "Quota", false) {
+                    safeOpenUrl("https://ai.dev/rate-limit")
+                }
+            )
+        }
+        meter.addView(meterHeader)
+        usageText = UiKit.body(this, "", 16f, UiKit.TEXT_PRIMARY, true).apply { setPadding(0, dp(8), 0, dp(4)) }
+        meter.addView(usageText)
+        usageBreakdown = UiKit.body(this, "", 12f, UiKit.TEXT_SECONDARY).apply { setPadding(0, 0, 0, dp(10)) }
+        meter.addView(usageBreakdown)
+        usageBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 25
+            progressTintList = ColorStateList.valueOf(UiKit.CYAN)
+            progressBackgroundTintList = ColorStateList.valueOf(UiKit.SURFACE_INPUT)
+        }
+        meter.addView(usageBar, LinearLayout.LayoutParams(-1, dp(6)))
+        routingText = UiKit.body(this, "", 12f, UiKit.TEXT_MUTED).apply { setPadding(0, dp(8), 0, 0) }
+        meter.addView(routingText)
+        root.addView(meter, cardParams(bottomDp = 14))
+
+        // Bottom Controls
+        val bottomActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bottomActions.addView(
+            UiKit.secondaryButton(this, "Settings & models", heightDp = 48) { openSettings() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(8) }
+        )
+        bottomActions.addView(
+            UiKit.secondaryButton(this, "Updates", heightDp = 48) { AppUpdates.check(this) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+        )
+        root.addView(bottomActions)
+
+        root.addView(
+            UiKit.body(
+                this,
+                "Tip: In apps that block direct text replacement (Keep, Gmail, Instagram), use Android Share → Axel AI Writer.",
+                12f,
+                UiKit.TEXT_MUTED
+            ).apply { setPadding(dp(2), dp(14), dp(2), 0) }
         )
     }
 
-    private fun modelSpinner(options: List<Prefs.ModelOption>, selectedId: String) = Spinner(this).apply {
-        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, options.map { it.label })
-        setSelection(options.indexOfFirst { it.id == selectedId }.coerceAtLeast(0))
+    private fun buildSettingsContent(root: LinearLayout, savedInstanceState: Bundle?) {
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(14))
+        }
+        nav.addView(UiKit.secondaryButton(this, "‹ Home", heightDp = 40) { finish() })
+        nav.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
+        nav.addView(UiKit.badge(this, "v${appVersionName()}"))
+        root.addView(nav)
+
+        root.addView(UiKit.eyebrow(this, "CONFIGURATION"))
+        root.addView(UiKit.heading(this, "Settings & Models", 26f).apply { setPadding(0, dp(4), 0, dp(4)) })
+        root.addView(UiKit.body(this, "Encrypted API key, model routing, workflow defaults, and personal voice.", 13f).apply {
+            setPadding(0, 0, 0, dp(16))
+        })
+
+        // 1. Gemini API Key Card
+        val keyCard = UiKit.card(this)
+        val keyHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                UiKit.eyebrow(this@MainActivity, "GEMINI API KEY"),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            keyToggleChip = UiKit.chip(this@MainActivity, if (keyVisible) "Hide" else "Show", keyVisible) {
+                toggleKeyVisibility()
+            }
+            addView(keyToggleChip)
+        }
+        keyCard.addView(keyHeader)
+
+        val savedKey = savedInstanceState?.getString(STATE_API_KEY) ?: Prefs.apiKey(this)
+        apiKeyField = UiKit.styledInput(this, "Paste key from Google AI Studio", savedKey, minLines = 1, secret = !keyVisible)
+        if (keyVisible) {
+            apiKeyField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            apiKeyField.transformationMethod = null
+        }
+        keyCard.addView(apiKeyField, UiKit.fullWidthWrap(10, 8, this))
+        keyCard.addView(
+            UiKit.body(
+                this,
+                "Encrypted with AES-256 Android Keystore and excluded from cloud backups.",
+                12f,
+                UiKit.TEXT_MUTED
+            )
+        )
+
+        val keyButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        keyButtons.addView(
+            UiKit.secondaryButton(this, "Verify & Sync Models", fillColor = UiKit.CYAN_TINT, textColor = UiKit.CYAN, strokeColor = UiKit.CYAN, heightDp = 44) {
+                verifyAndSyncKey()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply { marginEnd = dp(8) }
+        )
+        keyButtons.addView(
+            UiKit.secondaryButton(this, "Get Key", heightDp = 44) {
+                safeOpenUrl("https://aistudio.google.com/apikey")
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+        )
+        keyCard.addView(keyButtons)
+
+        verifyStatus = UiKit.body(this, "", 12f, UiKit.TEXT_SECONDARY).apply {
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+        keyCard.addView(verifyStatus)
+        root.addView(keyCard, cardParams(bottomDp = 12))
+
+        // 2. Model Routing Card
+        val modelCard = UiKit.card(this)
+        val modelHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                UiKit.eyebrow(this@MainActivity, "MODEL ROUTING"),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            modelSyncBadge = UiKit.badge(this@MainActivity, syncBadgeText())
+            addView(modelSyncBadge)
+        }
+        modelCard.addView(modelHeader)
+
+        textModelRow = UiKit.selectorRow(
+            this,
+            "TEXT MODEL",
+            modelDisplayTitle(Prefs.allTextModelOptions(this), selectedTextModel),
+            modelDisplaySubtitle(Prefs.allTextModelOptions(this), selectedTextModel)
+        ) {
+            val opts = Prefs.allTextModelOptions(this).map {
+                val parts = it.label.split("•", limit = 2)
+                UiKit.SelectOption(it.id, parts[0].trim(), parts.getOrElse(1) { "" }.trim())
+            }
+            UiKit.showChoiceDialog(this, "Select Text Model", opts, selectedTextModel) { choice ->
+                selectedTextModel = choice.id
+                textModelRow.titleView.text = choice.title
+                textModelRow.subtitleView.text = choice.subtitle
+                textModelRow.subtitleView.visibility = if (choice.subtitle.isBlank()) View.GONE else View.VISIBLE
+            }
+        }
+        modelCard.addView(textModelRow.root, UiKit.fullWidthWrap(10, 10, this))
+
+        screenshotModelRow = UiKit.selectorRow(
+            this,
+            "SCREENSHOT MODEL",
+            modelDisplayTitle(Prefs.allImageModelOptions(this), selectedScreenshotModel),
+            modelDisplaySubtitle(Prefs.allImageModelOptions(this), selectedScreenshotModel)
+        ) {
+            val opts = Prefs.allImageModelOptions(this).map {
+                val parts = it.label.split("•", limit = 2)
+                UiKit.SelectOption(it.id, parts[0].trim(), parts.getOrElse(1) { "" }.trim())
+            }
+            UiKit.showChoiceDialog(this, "Select Screenshot Model", opts, selectedScreenshotModel) { choice ->
+                selectedScreenshotModel = choice.id
+                screenshotModelRow.titleView.text = choice.title
+                screenshotModelRow.subtitleView.text = choice.subtitle
+                screenshotModelRow.subtitleView.visibility = if (choice.subtitle.isBlank()) View.GONE else View.VISIBLE
+            }
+        }
+        modelCard.addView(screenshotModelRow.root, UiKit.fullWidthWrap(0, 8, this))
+
+        val modelFooter = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        modelFooter.addView(
+            UiKit.body(
+                this,
+                "Automatic remembers working models and caches 404 misses for 24h.",
+                12f,
+                UiKit.TEXT_MUTED
+            ),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        modelFooter.addView(
+            UiKit.chip(this, "Reset cache", false) {
+                Prefs.clearModelRoutingCache(this)
+                modelSyncBadge.text = syncBadgeText()
+                Toast.makeText(this, "Fallback cache cleared", Toast.LENGTH_SHORT).show()
+            }
+        )
+        modelCard.addView(modelFooter)
+        root.addView(modelCard, cardParams(bottomDp = 12))
+
+        // 3. Workflow Defaults Card
+        val workflowCard = UiKit.card(this)
+        workflowCard.addView(UiKit.eyebrow(this, "WORKFLOW DEFAULTS"))
+
+        defaultVoiceRow = UiKit.selectorRow(
+            this,
+            "DEFAULT VOICE",
+            voiceOptionLabel(selectedDefaultVoice),
+            ""
+        ) {
+            val opts = buildVoiceOptions()
+            UiKit.showChoiceDialog(
+                this,
+                "Default Voice",
+                opts,
+                selectedDefaultVoice,
+                extraActionLabel = "+ Open Voice Studio",
+                onExtraAction = { startActivity(Intent(this, VoiceStudioActivity::class.java)) }
+            ) { choice ->
+                selectedDefaultVoice = choice.id
+                defaultVoiceRow.titleView.text = choice.title
+            }
+        }
+        workflowCard.addView(defaultVoiceRow.root, UiKit.fullWidthWrap(10, 8, this))
+
+        defaultProfileRow = UiKit.selectorRow(
+            this,
+            "DEFAULT PROFILE",
+            profileOptionLabel(selectedDefaultProfile),
+            ""
+        ) {
+            UiKit.showChoiceDialog(this, "Default Profile", PROFILE_OPTIONS, selectedDefaultProfile) { choice ->
+                selectedDefaultProfile = choice.id
+                defaultProfileRow.titleView.text = choice.title
+            }
+        }
+        workflowCard.addView(defaultProfileRow.root, UiKit.fullWidthWrap(0, 10, this))
+
+        val initialRemember = savedInstanceState?.getBoolean(STATE_REMEMBER_STYLE) ?: Prefs.rememberLastStyle(this)
+        rememberToggle = UiKit.toggleRow(
+            this,
+            "Remember last Voice & Profile",
+            "Reopen Writer with the last style you used",
+            initialRemember
+        )
+        workflowCard.addView(rememberToggle.root, UiKit.fullWidthWrap(0, 8, this))
+
+        val initialAuto = savedInstanceState?.getBoolean(STATE_AUTO_GEN) ?: Prefs.autoGenerateOnSelection(this)
+        autoGenerateToggle = UiKit.toggleRow(
+            this,
+            "Auto-generate on Share / Selection",
+            "Start drafting immediately when text or a screenshot arrives",
+            initialAuto
+        )
+        workflowCard.addView(autoGenerateToggle.root)
+        root.addView(workflowCard, cardParams(bottomDp = 12))
+
+        // 4. Axel Master Voice Rules Card
+        val voiceCard = UiKit.card(this)
+        val voiceHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                UiKit.eyebrow(this@MainActivity, "AXEL VOICE RULES"),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            addView(
+                UiKit.chip(this@MainActivity, "Reset default", false, UiKit.AMBER) {
+                    confirmResetVoiceRules()
+                }
+            )
+        }
+        voiceCard.addView(voiceHeader)
+
+        val savedStyle = savedInstanceState?.getString(STATE_STYLE) ?: Prefs.style(this)
+        styleField = UiKit.styledInput(this, "Axel's personal voice rules", savedStyle, minLines = 7, textSizeSp = 13.5f)
+        UiKit.enableInnerScroll(styleField, 14)
+        voiceCard.addView(styleField, UiKit.fullWidthWrap(10, 8, this))
+        voiceCard.addView(
+            UiKit.body(
+                this,
+                "Applied whenever Voice is set to Axel. Use Voice Studio to train additional custom voices or export Voice Packs.",
+                12f,
+                UiKit.TEXT_MUTED
+            )
+        )
+        voiceCard.addView(
+            UiKit.secondaryButton(
+                this,
+                "Open in Voice Studio & Plugin Exporter",
+                fillColor = UiKit.VIOLET_TINT,
+                textColor = UiKit.VIOLET,
+                strokeColor = UiKit.VIOLET,
+                heightDp = 44
+            ) {
+                startActivity(Intent(this, VoiceStudioActivity::class.java))
+            },
+            UiKit.fullWidthWrap(10, 0, this)
+        )
+        root.addView(voiceCard, cardParams(bottomDp = 12))
+
+        // Save Settings Primary CTA
+        root.addView(
+            UiKit.primaryButton(this, "Save settings", heightDp = 52) {
+                saveSettings()
+            },
+            UiKit.fullWidthWrap(2, 14, this)
+        )
+
+        // 5. App Updates & Licensing Card
+        val updates = UiKit.card(this)
+        updates.addView(UiKit.eyebrow(this, "APP UPDATES & LICENSING"))
+        updates.addView(UiKit.body(this, "Installed version: ${appVersionName()}", 15f, UiKit.TEXT_PRIMARY, true).apply {
+            setPadding(0, dp(6), 0, dp(4))
+        })
+        updates.addView(UiKit.body(this, "Updates preserve your encrypted API key, settings, and trained Voice Packs.", 12f, UiKit.TEXT_SECONDARY))
+        val updateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        updateRow.addView(
+            UiKit.secondaryButton(this, "Check for updates", heightDp = 44) {
+                AppUpdates.check(this)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(8) }
+        )
+        updateRow.addView(
+            UiKit.secondaryButton(this, "License & EULA", heightDp = 44) {
+                showLicensingDialog()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        updates.addView(updateRow)
+        root.addView(updates)
     }
 
-    private fun refreshUsage() {
+    private fun actionCard(
+        title: String,
+        subtitle: String,
+        badgeLabel: String,
+        badgeColor: Int,
+        badgeTint: Int,
+        onClick: () -> Unit
+    ): View = UiKit.card(this).apply {
+        background = UiKit.rippleBox(this@MainActivity, UiKit.SURFACE, UiKit.BORDER, 18, 1)
+        isClickable = true
+        isFocusable = true
+
+        val top = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                UiKit.body(this@MainActivity, title, 18f, UiKit.TEXT_PRIMARY, true),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            addView(UiKit.badge(this@MainActivity, badgeLabel, badgeColor, badgeTint, Color.argb(90, Color.red(badgeColor), Color.green(badgeColor), Color.blue(badgeColor))))
+        }
+        addView(top)
+        addView(UiKit.body(this@MainActivity, subtitle, 13f, UiKit.TEXT_SECONDARY).apply {
+            setPadding(0, dp(6), 0, 0)
+        })
+        setOnClickListener { onClick() }
+    }
+
+    private fun refreshHomeState() {
+        if (settingsMode) {
+            if (::modelSyncBadge.isInitialized) {
+                modelSyncBadge.text = syncBadgeText()
+            }
+            return
+        }
         if (!::usageText.isInitialized) return
+
+        val hasKey = Prefs.apiKey(this).isNotBlank()
+        onboardingCard?.visibility = if (hasKey) View.GONE else View.VISIBLE
+
+        heroStatusBadge.text = if (hasKey) "Key ready" else "API key needed"
+        heroStatusBadge.setTextColor(if (hasKey) UiKit.EMERALD else UiKit.AMBER)
+        heroStatusBadge.background = UiKit.roundedBox(
+            this,
+            if (hasKey) UiKit.EMERALD_TINT else UiKit.AMBER_TINT,
+            if (hasKey) UiKit.EMERALD else UiKit.AMBER,
+            99,
+            1
+        )
+
+        val activeVoiceId = Prefs.resolvedInitialVoice(this)
+        heroVoiceBadge.text = "Voice: ${voiceOptionLabel(activeVoiceId)}"
+
+        val customCount = VoiceStore.customVoices(this).size
+        val totalVoices = 1 + customCount
+        voiceCountBadge.text = if (totalVoices == 1) "1 master" else "$totalVoices voices"
+
         val usage = Prefs.usage(this)
-        val estimatedTokens = ((usage.inputChars + usage.outputChars) / 4).coerceAtLeast(0)
-        usageText.text = "${usage.requests} requests today  •  ~$estimatedTokens tokens"
-        usageBar.progress = usage.requests.coerceAtMost(20)
+        val totalTokens = usage.totalTokens
+        usageText.text = "${usage.requests} requests  •  ~$totalTokens tokens"
+        usageBreakdown.text = "Prompt: ${usage.promptTokens}  ·  Output: ${usage.outputTokens}  ·  Thinking: ${usage.thinkingTokens}"
+        usageBar.progress = usage.requests.coerceAtMost(25)
+
+        val textMode = Prefs.textModel(this)
+        val synced = Prefs.discoveredModels(this).size
+        val modelNote = if (textMode == Prefs.AUTO_MODEL) "Auto routing" else textMode.removePrefix("gemini-")
+        val syncNote = if (synced > 0) " · $synced synced" else ""
+        routingText.text = "Model: $modelNote$syncNote  ·  Local estimate + Gemini metadata"
+    }
+
+    private fun toggleKeyVisibility() {
+        keyVisible = !keyVisible
+        val selection = apiKeyField.selectionEnd
+        if (keyVisible) {
+            apiKeyField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            apiKeyField.transformationMethod = null
+        } else {
+            apiKeyField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            apiKeyField.transformationMethod = PasswordTransformationMethod.getInstance()
+        }
+        if (selection >= 0) apiKeyField.setSelection(selection.coerceAtMost(apiKeyField.text.length))
+        keyToggleChip.text = if (keyVisible) "Hide" else "Show"
+        UiKit.updateChip(this, keyToggleChip, keyVisible)
+    }
+
+    private fun verifyAndSyncKey() {
+        val candidate = apiKeyField.text.toString().trim()
+        if (candidate.isBlank()) {
+            verifyStatus.visibility = View.VISIBLE
+            verifyStatus.setTextColor(UiKit.AMBER)
+            verifyStatus.text = "Paste your Gemini API key above first."
+            return
+        }
+        verifyStatus.visibility = View.VISIBLE
+        verifyStatus.setTextColor(UiKit.CYAN)
+        verifyStatus.text = "Checking key & discovering Gemini models…"
+
+        executor.execute {
+            runCatching {
+                Api.verifyKeyAndDiscoverModels(candidate)
+            }.onSuccess { models ->
+                Prefs.saveApiKey(this, candidate)
+                Prefs.saveDiscoveredModels(this, models)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    modelSyncBadge.text = syncBadgeText()
+                    verifyStatus.setTextColor(UiKit.EMERALD)
+                    verifyStatus.text = if (models.isNotEmpty()) {
+                        "Verified ✓  •  ${models.size} Gemini models available for your key"
+                    } else {
+                        "Key accepted, but no generateContent Gemini models were returned."
+                    }
+                }
+            }.onFailure { err ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    verifyStatus.setTextColor(UiKit.CORAL)
+                    verifyStatus.text = err.message ?: "Key verification failed."
+                }
+            }
+        }
+    }
+
+    private fun confirmResetVoiceRules() {
+        AlertDialog.Builder(this)
+            .setTitle("Reset Axel Voice Rules?")
+            .setMessage("This restores Axel's default VOICE_RULES.md template.")
+            .setPositiveButton("Reset") { _, _ ->
+                val defaults = Prefs.resetStyle(this)
+                styleField.setText(defaults)
+                Toast.makeText(this, "Restored default rules", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showLicensingDialog() {
+        val eula = runCatching { assets.open("licensing/EULA.md").bufferedReader().use { it.readText() } }
+            .getOrDefault("See EULA.md in the repository.")
+        val notices = runCatching { assets.open("licensing/THIRD_PARTY_NOTICES.md").bufferedReader().use { it.readText() } }
+            .getOrDefault("")
+        val full = "$eula\n\n---\n\n$notices".trim()
+
+        val box = ScrollView(this).apply {
+            setBackgroundColor(UiKit.SURFACE)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            addView(UiKit.body(this@MainActivity, full, 12.5f, UiKit.TEXT_SECONDARY))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Licensing & Notices")
+            .setView(box)
+            .setPositiveButton("Close", null)
+            .create()
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(UiKit.roundedBox(this, UiKit.SURFACE, UiKit.BORDER, 18, 1))
     }
 
     private fun saveSettings() {
         Prefs.save(
-            this,
-            apiKey.text.toString(),
-            Prefs.TEXT_MODEL_OPTIONS[textModel.selectedItemPosition].id,
-            Prefs.IMAGE_MODEL_OPTIONS[screenshotModel.selectedItemPosition].id,
-            style.text.toString()
+            context = this,
+            apiKey = apiKeyField.text.toString(),
+            textModel = selectedTextModel,
+            screenshotModel = selectedScreenshotModel,
+            style = styleField.text.toString(),
+            defaultVoice = selectedDefaultVoice,
+            defaultProfile = selectedDefaultProfile,
+            rememberLastStyle = rememberToggle.checked,
+            autoGenerateOnSelection = autoGenerateToggle.checked
         )
-        Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
-        refreshUsage()
+        Toast.makeText(this, "Settings saved securely", Toast.LENGTH_SHORT).show()
     }
 
-    private fun openUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-
-    private fun text(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
-        text = value
-        textSize = size
-        setTextColor(color)
-        typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    private fun openSettings() {
+        startActivity(Intent(this, MainActivity::class.java).putExtra("settings", true))
     }
 
-    private fun label(value: String) = text(value, 11f, cyan, true).apply { setPadding(0, dp(9), 0, dp(6)) }
-
-    private fun field(hintValue: String, secret: Boolean, value: String, lines: Int = 1) = EditText(this).apply {
-        hint = hintValue
-        setText(value)
-        setTextColor(Color.WHITE)
-        setHintTextColor(Color.rgb(112, 133, 158))
-        minLines = lines
-        gravity = Gravity.TOP
-        setPadding(dp(13), dp(12), dp(13), dp(12))
-        background = rounded(panelSoft, 12)
-        if (lines == 1) setSingleLine(true)
-        if (secret) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    private fun pickScreenshot() {
+        @Suppress("DEPRECATION")
+        runCatching {
+            startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                },
+                REQ_PICK_IMAGE
+            )
+        }.onFailure {
+            Toast.makeText(this, "No image picker available on this device.", Toast.LENGTH_LONG).show()
+        }
     }
 
-    private fun card() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(16), dp(16), dp(16))
-        background = rounded(panel, 18)
-    }
-
-    private fun smallButton(value: String, action: () -> Unit) = Button(this).apply {
-        text = value
-        textSize = 12f
-        setTextColor(Color.WHITE)
-        setOnClickListener { action() }
-        background = rounded(Color.rgb(39, 71, 82), 12)
-    }
-
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
-    }
-
-    private fun cardParams() = LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-    private fun fieldParams() = LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT)
-    private fun buttonLayout(height: Int, margin: Int) = LinearLayout.LayoutParams(-1, dp(height)).apply { topMargin = dp(margin) }
-
+    @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
-        if (requestCode == 42 && resultCode == RESULT_OK && uri != null) {
+        if (requestCode == REQ_PICK_IMAGE && resultCode == RESULT_OK && uri != null) {
             startActivity(
                 Intent(this, ProcessTextActivity::class.java).apply {
                     action = Intent.ACTION_SEND
@@ -243,5 +853,84 @@ class MainActivity : Activity() {
             )
         }
     }
-}
 
+    override fun onDestroy() {
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun buildVoiceOptions(): List<UiKit.SelectOption> {
+        val builtIn = listOf(
+            UiKit.SelectOption("axel", "Axel", "Your saved personal master voice"),
+            UiKit.SelectOption("standard", "Standard", "Neutral, clear human voice"),
+            UiKit.SelectOption("gen_x", "Gen X", "Practical, direct, low on hype"),
+            UiKit.SelectOption("millennial", "Millennial", "Conversational, warm, clear"),
+            UiKit.SelectOption("gen_z", "Gen-Z", "Current, concise, expressive"),
+            UiKit.SelectOption("teenager", "Teenager", "Informal, candid, direct")
+        )
+        val custom = VoiceStore.customVoices(this).map {
+            UiKit.SelectOption(it.id, "${it.name} (Trained)", it.roleTag.ifBlank { it.summary.take(56) })
+        }
+        return listOf(builtIn.first()) + custom + builtIn.drop(1)
+    }
+
+    private fun voiceOptionLabel(id: String): String {
+        VoiceStore.findCustomVoice(this, id)?.let { return it.name }
+        return when (id) {
+            "axel" -> "Axel"
+            "gen_x" -> "Gen X"
+            "millennial" -> "Millennial"
+            "gen_z" -> "Gen-Z"
+            "teenager" -> "Teenager"
+            else -> "Standard"
+        }
+    }
+
+    private fun profileOptionLabel(id: String): String =
+        PROFILE_OPTIONS.firstOrNull { it.id == id }?.title ?: "Natural"
+
+    private fun modelDisplayTitle(options: List<Prefs.ModelOption>, id: String): String {
+        val label = options.firstOrNull { it.id == id }?.label ?: "Automatic"
+        return label.substringBefore("•").trim()
+    }
+
+    private fun modelDisplaySubtitle(options: List<Prefs.ModelOption>, id: String): String {
+        val label = options.firstOrNull { it.id == id }?.label ?: return ""
+        return if ('•' in label) label.substringAfter("•").trim() else ""
+    }
+
+    private fun syncBadgeText(): String {
+        val count = Prefs.discoveredModels(this).size
+        return if (count > 0) "$count synced" else "Catalog mode"
+    }
+
+    private fun cardParams(bottomDp: Int = 10) =
+        LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(bottomDp)
+        }
+
+    companion object {
+        private const val REQ_PICK_IMAGE = 42
+        private const val STATE_API_KEY = "state_api_key"
+        private const val STATE_TEXT_MODEL = "state_text_model"
+        private const val STATE_SCREENSHOT_MODEL = "state_screenshot_model"
+        private const val STATE_DEFAULT_VOICE = "state_default_voice"
+        private const val STATE_DEFAULT_PROFILE = "state_default_profile"
+        private const val STATE_REMEMBER_STYLE = "state_remember_style"
+        private const val STATE_AUTO_GEN = "state_auto_gen"
+        private const val STATE_STYLE = "state_style"
+        private const val STATE_KEY_VISIBLE = "state_key_visible"
+
+        val PROFILE_OPTIONS = listOf(
+            UiKit.SelectOption("natural", "Natural", "Keep the selected voice natural and believable"),
+            UiKit.SelectOption("professional", "Professional", "Competent, polished and human"),
+            UiKit.SelectOption("polite_firm", "Polite but firm", "Calm, respectful, unmistakable boundary"),
+            UiKit.SelectOption("comedian", "Comedian", "Noticeably witty while preserving facts"),
+            UiKit.SelectOption("poetical", "Poetical", "Lyrical imagery and rhythm"),
+            UiKit.SelectOption("political", "Political", "Persuasive public-statement framing"),
+            UiKit.SelectOption("romantic", "Romantic", "Warm, affectionate and intentional"),
+            UiKit.SelectOption("in_love", "In love", "Openly loving and sincere"),
+            UiKit.SelectOption("hopeless", "Hopeless", "Darkly resigned while keeping facts")
+        )
+    }
+}
