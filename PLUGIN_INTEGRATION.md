@@ -1,6 +1,6 @@
 # AI Plugin Integration & Voice Pack Specification
 
-**Axel AI Writer v1.8.0** ships **Voice Studio**, turning personal writing examples into portable, reusable **Voice Packs** that external AI plugins, MCP assistants, and Android companion apps can consume directly.
+**Axel AI Writer v2.0.0** ships **Voice Studio**, turning personal writing examples into portable, reusable **Voice Packs** that external AI plugins, MCP assistants, and Android companion apps can consume directly.
 
 ---
 

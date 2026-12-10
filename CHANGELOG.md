@@ -2,7 +2,7 @@
 
 Completed Axel AI Writer milestones recorded in the project delivery history.
 
-## 1.8.0
+## 2.0.0
 
 - **Voice Studio & AI Plugin Add-on:** Train custom voices from writing samples, adjust 1–5 Trait Dials, refine rules iteratively, test live in a Voice Sandbox, and export `.axelvoice.json` (`axel.voice-pack.v1`), `SKILL.md`, `VOICE_RULES.md`, or connect from companion AI plugins via `PICK_VOICE` / `TRAIN_VOICE` intents.
 - **Obsidian Editorial UI Redesign:** Integrated Nano Banana hero banner and Voice Studio emblem, unified dark `UiKit` styling, custom dark selector dialogs, Android 15 edge-to-edge `WindowInsets`, adaptive icon + monochrome layer, and rotation state preservation.

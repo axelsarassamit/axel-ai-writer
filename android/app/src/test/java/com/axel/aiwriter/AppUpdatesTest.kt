@@ -7,6 +7,7 @@ import org.junit.Test
 class AppUpdatesTest {
     @Test
     fun comparesStandardSemanticVersions() {
+        assertTrue(AppUpdates.compareVersions("2.0.0", "1.8.0") > 0)
         assertTrue(AppUpdates.compareVersions("1.8.0", "1.7.1") > 0)
         assertTrue(AppUpdates.compareVersions("1.7.1", "1.8.0") < 0)
         assertEquals(0, AppUpdates.compareVersions("1.8.0", "1.8.0"))

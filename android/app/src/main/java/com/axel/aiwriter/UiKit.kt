@@ -583,8 +583,8 @@ fun Context.appVersionName(): String = runCatching {
         @Suppress("DEPRECATION")
         packageManager.getPackageInfo(packageName, 0)
     }
-    info.versionName ?: "1.8.0"
-}.getOrDefault("1.8.0")
+    info.versionName ?: "2.0.0"
+}.getOrDefault("2.0.0")
 
 fun Intent.parcelableUri(key: String): Uri? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
