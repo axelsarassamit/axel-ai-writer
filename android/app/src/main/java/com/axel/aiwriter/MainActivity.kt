@@ -58,22 +58,52 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int) = UiKit.dp(this, value)
 
+    private var startupFailed = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            selectedTextModel = savedInstanceState?.getString(STATE_TEXT_MODEL) ?: Prefs.textModel(this)
+            selectedScreenshotModel = savedInstanceState?.getString(STATE_SCREENSHOT_MODEL) ?: Prefs.screenshotModel(this)
+            selectedDefaultVoice = savedInstanceState?.getString(STATE_DEFAULT_VOICE) ?: Prefs.defaultVoice(this)
+            selectedDefaultProfile = savedInstanceState?.getString(STATE_DEFAULT_PROFILE) ?: Prefs.defaultProfile(this)
+            keyVisible = savedInstanceState?.getBoolean(STATE_KEY_VISIBLE, false) ?: false
 
-        selectedTextModel = savedInstanceState?.getString(STATE_TEXT_MODEL) ?: Prefs.textModel(this)
-        selectedScreenshotModel = savedInstanceState?.getString(STATE_SCREENSHOT_MODEL) ?: Prefs.screenshotModel(this)
-        selectedDefaultVoice = savedInstanceState?.getString(STATE_DEFAULT_VOICE) ?: Prefs.defaultVoice(this)
-        selectedDefaultProfile = savedInstanceState?.getString(STATE_DEFAULT_PROFILE) ?: Prefs.defaultProfile(this)
-        keyVisible = savedInstanceState?.getBoolean(STATE_KEY_VISIBLE, false) ?: false
-
-        val root = buildScreen(savedInstanceState)
-        setContentView(root)
+            val (scroll, root) = buildScreen(savedInstanceState)
+            setContentView(scroll)
+            UiKit.applyEdgeToEdge(this, scroll, root)
+        }.onFailure { err ->
+            startupFailed = true
+            showStartupError(err)
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        refreshHomeState()
+        if (!startupFailed) {
+            runCatching { refreshHomeState() }
+        }
+    }
+
+    private fun showStartupError(err: Throwable) {
+        val trace = err.stackTraceToString()
+        val scroll = ScrollView(this).apply { setBackgroundColor(UiKit.BG) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(40), dp(20), dp(28))
+            addView(UiKit.heading(this@MainActivity, "Startup error", 22f))
+            addView(UiKit.body(this@MainActivity, err.message ?: err.javaClass.simpleName, 14f, UiKit.CORAL).apply {
+                setPadding(0, dp(8), 0, dp(12))
+            })
+            addView(UiKit.primaryButton(this@MainActivity, "Copy crash log") {
+                copyToClipboard("Crash log", trace, "Crash log copied")
+            })
+            addView(UiKit.body(this@MainActivity, trace, 11f, UiKit.TEXT_MUTED).apply {
+                setPadding(0, dp(14), 0, 0)
+            })
+        }
+        scroll.addView(box)
+        setContentView(scroll)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -91,7 +121,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildScreen(savedInstanceState: Bundle?): View {
+    private fun buildScreen(savedInstanceState: Bundle?): Pair<ScrollView, LinearLayout> {
         val scroll = ScrollView(this).apply { setBackgroundColor(UiKit.BG) }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
@@ -102,8 +132,7 @@ class MainActivity : Activity() {
         }
 
         scroll.addView(root)
-        UiKit.applyEdgeToEdge(this, scroll, root)
-        return scroll
+        return scroll to root
     }
 
     private fun buildHomeContent(root: LinearLayout) {
