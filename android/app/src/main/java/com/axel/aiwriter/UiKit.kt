@@ -80,15 +80,19 @@ object UiKit {
         val baseBottom = dp(activity, baseBottomDp)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (Build.VERSION.SDK_INT < 35) {
-                @Suppress("DEPRECATION")
-                activity.window.setDecorFitsSystemWindows(false)
+            rootView.post {
+                runCatching {
+                    if (Build.VERSION.SDK_INT < 35) {
+                        @Suppress("DEPRECATION")
+                        activity.window.setDecorFitsSystemWindows(false)
+                    }
+                    activity.window.insetsController?.setSystemBarsAppearance(
+                        0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    )
+                }
             }
-            activity.window.insetsController?.setSystemBarsAppearance(
-                0,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            )
             rootView.setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(
                     WindowInsets.Type.systemBars() or
