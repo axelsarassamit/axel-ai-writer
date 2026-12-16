@@ -279,7 +279,7 @@ class MainActivity : Activity() {
         root.addView(
             actionCard(
                 title = "Write or rewrite",
-                subtitle = "Paste text, or highlight & share from any app",
+                subtitle = "Highlight text in any app, share, or tap Quick Tile",
                 badgeLabel = "STREAMING STUDIO",
                 badgeColor = UiKit.CYAN,
                 badgeTint = UiKit.CYAN_TINT

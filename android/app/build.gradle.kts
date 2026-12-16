@@ -31,8 +31,8 @@ android {
         applicationId = "com.axel.aiwriter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 45
-        versionName = "2.2.2"
+        versionCode = 46
+        versionName = "2.2.3"
 
         buildConfigField("String", "GOOGLE_DESKTOP_CLIENT_ID", "\"$googleDesktopClientId\"")
         buildConfigField("String", "GOOGLE_DESKTOP_CLIENT_SECRET", "\"$googleDesktopClientSecret\"")

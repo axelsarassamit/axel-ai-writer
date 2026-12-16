@@ -87,6 +87,7 @@ class ProcessTextActivity : Activity() {
     private var loadedImage: ImageUtils.LoadedImage? = null
     private var autoTriggered = false
     private var hasIncomingInput = false
+    private var pendingAutoPasteClipboard = false
     private var activeCancelToken: CancelToken? = null
 
     private fun dp(value: Int) = UiKit.dp(this, value)
@@ -137,6 +138,9 @@ class ProcessTextActivity : Activity() {
             val initialSource = savedInstanceState?.getString(STATE_SOURCE)
                 ?: selectedText.ifBlank { sharedText.ifBlank { extraInitialText } }
             hasIncomingInput = selectedText.isNotBlank() || sharedText.isNotBlank() || sharedImageUri != null
+            pendingAutoPasteClipboard = savedInstanceState == null &&
+                intent.getBooleanExtra(EXTRA_AUTO_PASTE_CLIPBOARD, false) &&
+                initialSource.isBlank()
 
             val (scroll, root) = buildScreen(initialSource, savedInstanceState)
             setContentView(scroll)
@@ -161,6 +165,25 @@ class ProcessTextActivity : Activity() {
         }.onFailure { err ->
             startupFailed = true
             showStartupError(err)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && pendingAutoPasteClipboard && !startupFailed && ::source.isInitialized) {
+            pendingAutoPasteClipboard = false
+            runCatching {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+                if (clipText.isNotBlank() && source.text.isNullOrBlank()) {
+                    source.setText(clipText)
+                    updateSourceStats()
+                    if (::statusView.isInitialized) {
+                        statusView.setTextColor(UiKit.CYAN)
+                        statusView.text = "Loaded clipboard — pick an action or tap Generate."
+                    }
+                }
+            }
         }
     }
 
@@ -929,6 +952,7 @@ class ProcessTextActivity : Activity() {
     companion object {
         const val EXTRA_INITIAL_TEXT = "com.axel.aiwriter.extra.INITIAL_TEXT"
         const val EXTRA_INITIAL_ACTION = "com.axel.aiwriter.extra.INITIAL_ACTION"
+        const val EXTRA_AUTO_PASTE_CLIPBOARD = "com.axel.aiwriter.extra.AUTO_PASTE_CLIPBOARD"
         private const val REQ_SWAP_IMAGE = 88
         private const val STATE_SOURCE = "state_source"
         private const val STATE_INSTRUCTIONS = "state_instructions"
