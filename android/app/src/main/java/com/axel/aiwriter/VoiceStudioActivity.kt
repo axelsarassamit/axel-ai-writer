@@ -120,6 +120,24 @@ class VoiceStudioActivity : Activity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!startupFailed && GoogleAuth.hasPendingPkceExchange(this)) {
+            playbookSyncBusy = true
+            playbookStatus = "Finishing Google sign-in…"
+            playbookContainer?.let { renderPlaybookSyncInto(it) }
+            GoogleAuth.completePendingPkceExchange(this) { res ->
+                playbookSyncBusy = false
+                playbookStatus = if (res.ok) {
+                    "Connected ${res.email ?: "Google"}! Tap Pull & Merge."
+                } else {
+                    res.error ?: "Sign-in failed."
+                }
+                playbookContainer?.let { renderPlaybookSyncInto(it) }
+            }
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(STATE_TAB, activeStudioTab)

@@ -99,7 +99,14 @@ class MainActivity : Activity() {
         super.onResume()
         if (!startupFailed) {
             runCatching { refreshHomeState() }
-            runCatching { refreshCloudSyncUi() }
+            if (GoogleAuth.hasPendingPkceExchange(this)) {
+                runCatching { finishPendingOAuthInForeground() }
+            } else {
+                if (cloudSyncBusy && !GoogleAuth.isSignInInProgress()) {
+                    cloudSyncBusy = false
+                }
+                runCatching { refreshCloudSyncUi() }
+            }
         }
     }
 
@@ -954,10 +961,24 @@ class MainActivity : Activity() {
                 refreshCloudSyncUi()
                 triggerPullFromDrive(autoAfterSignIn = true, connectedEmail = result.email)
             }
-            "oauth-done" -> {
-                cloudSyncNotice = "Google Drive sign-in returned to Axel AI Writer."
-                refreshCloudSyncUi()
-                android.widget.Toast.makeText(this, cloudSyncNotice, android.widget.Toast.LENGTH_SHORT).show()
+            "oauth-callback", "oauth-done" -> {
+                if (GoogleAuth.hasPendingPkceExchange(this)) {
+                    finishPendingOAuthInForeground()
+                } else {
+                    val st = GoogleAuth.status(this)
+                    cloudSyncBusy = false
+                    if (st.connected) {
+                        cloudSyncNotice = "Connected as ${st.email ?: "Google account"}."
+                        refreshCloudSyncUi()
+                        if (Prefs.lastDriveSyncedAt(this).isNullOrBlank()) {
+                            triggerPullFromDrive(autoAfterSignIn = true, connectedEmail = st.email)
+                        }
+                    } else {
+                        cloudSyncNotice = "Returned from Google sign-in."
+                        refreshCloudSyncUi()
+                        android.widget.Toast.makeText(this, cloudSyncNotice, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             "rewrite" -> {
                 val initialText = uri.getQueryParameter("text").orEmpty()
@@ -1031,8 +1052,12 @@ class MainActivity : Activity() {
             )
         } else if (status.oauthConfigured) {
             primaryRow.addView(
-                UiKit.primaryButton(this, if (cloudSyncBusy) "Waiting…" else "Sign in with Google", heightDp = 44) {
-                    if (!cloudSyncBusy) startPkceGoogleSignIn()
+                UiKit.primaryButton(this, if (cloudSyncBusy) "Cancel & Retry Sign-In" else "Sign in with Google", heightDp = 44) {
+                    if (cloudSyncBusy) {
+                        GoogleAuth.cancelPendingPkceSignIn(this)
+                        cloudSyncBusy = false
+                    }
+                    startPkceGoogleSignIn()
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f).apply { marginEnd = dp(8) }
             )
@@ -1113,16 +1138,29 @@ class MainActivity : Activity() {
         cloudSyncNotice = "Waiting for Google sign-in in your browser…"
         refreshCloudSyncUi()
         GoogleAuth.startPkceLoopbackSignIn(this, includeGmail = true) { result ->
-            cloudSyncBusy = false
-            if (!result.ok) {
-                cloudSyncNotice = result.error ?: "Google sign-in cancelled or failed."
-                refreshCloudSyncUi()
-                showCloudAlert("Google Sign-In", cloudSyncNotice)
-            } else {
-                cloudSyncNotice = "Signed in as ${result.email ?: "Google account"}. Checking Google Drive…"
-                refreshCloudSyncUi()
-                triggerPullFromDrive(autoAfterSignIn = true, connectedEmail = result.email)
-            }
+            handlePkceSignInResult(result)
+        }
+    }
+
+    private fun finishPendingOAuthInForeground() {
+        cloudSyncBusy = true
+        cloudSyncNotice = "Finishing Google sign-in…"
+        refreshCloudSyncUi()
+        GoogleAuth.completePendingPkceExchange(this) { result ->
+            handlePkceSignInResult(result)
+        }
+    }
+
+    private fun handlePkceSignInResult(result: GoogleAuth.SignInResult) {
+        cloudSyncBusy = false
+        if (!result.ok) {
+            cloudSyncNotice = result.error ?: "Google sign-in cancelled or failed."
+            refreshCloudSyncUi()
+            showCloudAlert("Google Sign-In", cloudSyncNotice)
+        } else {
+            cloudSyncNotice = "Signed in as ${result.email ?: "Google account"}. Checking Google Drive…"
+            refreshCloudSyncUi()
+            triggerPullFromDrive(autoAfterSignIn = true, connectedEmail = result.email)
         }
     }
 
