@@ -161,3 +161,12 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Axel AI Writer ${{ steps.version.outputs.tag }}" \
             --generate-notes
+
+      - name: Update existing GitHub Release assets on rebuild
+        if: steps.existing.outputs.exists == 'true'
+        shell: bash
+        run: |
+          gh release upload "${{ steps.version.outputs.tag }}" \
+            "${{ steps.package.outputs.apk }}#Installable Android APK" \
+            "${{ steps.package.outputs.checksum }}#SHA-256 checksum" \
+            --clobber

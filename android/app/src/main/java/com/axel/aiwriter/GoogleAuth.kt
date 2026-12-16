@@ -29,11 +29,31 @@ object GoogleAuth {
     private const val SLOT_TOKENS = "google_tokens_v1"
     private const val SLOT_CUSTOM_OAUTH = "google_custom_oauth_v1"
     private const val PREFS_BRIDGE = "axel_google_auth_bridge"
+    private const val PREFS_OAUTH_META = "axel_google_oauth_meta"
     private const val KEY_BRIDGE_STATE = "bridge_state"
     private const val KEY_BRIDGE_EXPIRES = "bridge_expires_at"
+    private const val KEY_LAST_BUILD_CLIENT_ID = "last_build_client_id"
 
     private val activeServerSocket = AtomicReference<ServerSocket?>(null)
     private val secureRandom = SecureRandom()
+
+    private fun sanitizeCred(raw: String): String = raw.replace(Regex("[\\s\"']+"), "")
+
+    private fun syncBundledOAuthRotation(context: Context) {
+        val buildId = sanitizeCred(BuildConfig.GOOGLE_DESKTOP_CLIENT_ID)
+        if (buildId.isBlank()) return
+        val appContext = context.applicationContext
+        val metaPrefs = appContext.getSharedPreferences(PREFS_OAUTH_META, Context.MODE_PRIVATE)
+        val prev = sanitizeCred(metaPrefs.getString(KEY_LAST_BUILD_CLIENT_ID, "").orEmpty())
+        if (prev != buildId) {
+            metaPrefs.edit().putString(KEY_LAST_BUILD_CLIENT_ID, buildId).apply()
+            SecureKeyStore.clearSecret(appContext, SLOT_CUSTOM_OAUTH)
+            val tokens = readTokens(appContext)
+            if (tokens != null && tokens.clientId != buildId && tokens.clientId != "web-studio-bridge") {
+                SecureKeyStore.clearSecret(appContext, SLOT_TOKENS)
+            }
+        }
+    }
 
     data class OAuthConfig(
         val clientId: String,
@@ -70,8 +90,8 @@ object GoogleAuth {
                     refreshToken = obj.optString("refreshToken", "").trim(),
                     expiresAtMs = obj.optLong("expiresAtMs", 0L),
                     email = obj.optString("email", "Connected Google account").trim(),
-                    clientId = obj.optString("clientId", "").trim(),
-                    clientSecret = obj.optString("clientSecret", "").trim()
+                    clientId = sanitizeCred(obj.optString("clientId", "")),
+                    clientSecret = sanitizeCred(obj.optString("clientSecret", ""))
                 )
             }.getOrNull()
         }
@@ -93,21 +113,22 @@ object GoogleAuth {
     )
 
     fun effectiveOAuthConfig(context: Context): OAuthConfig {
+        syncBundledOAuthRotation(context)
         val customRaw = SecureKeyStore.readSecret(context, SLOT_CUSTOM_OAUTH)
         if (customRaw.isNotBlank()) {
             val custom = runCatching {
                 val obj = JSONObject(customRaw)
                 OAuthConfig(
-                    clientId = obj.optString("clientId", "").trim(),
-                    clientSecret = obj.optString("clientSecret", "").trim(),
+                    clientId = sanitizeCred(obj.optString("clientId", "")),
+                    clientSecret = sanitizeCred(obj.optString("clientSecret", "")),
                     source = "custom"
                 )
             }.getOrNull()
             if (custom != null && custom.clientId.isNotBlank()) return custom
         }
 
-        val buildId = BuildConfig.GOOGLE_DESKTOP_CLIENT_ID.trim()
-        val buildSecret = BuildConfig.GOOGLE_DESKTOP_CLIENT_SECRET.trim()
+        val buildId = sanitizeCred(BuildConfig.GOOGLE_DESKTOP_CLIENT_ID)
+        val buildSecret = sanitizeCred(BuildConfig.GOOGLE_DESKTOP_CLIENT_SECRET)
         if (buildId.isNotBlank()) {
             return OAuthConfig(buildId, buildSecret, "build")
         }
@@ -115,13 +136,13 @@ object GoogleAuth {
     }
 
     fun saveCustomOAuthConfig(context: Context, clientId: String, clientSecret: String) {
-        val cleanId = clientId.trim()
+        val cleanId = sanitizeCred(clientId)
         require(cleanId.contains(".apps.googleusercontent.com")) {
             "Enter a valid Google OAuth Client ID (ending in .apps.googleusercontent.com)."
         }
         val payload = JSONObject()
             .put("clientId", cleanId)
-            .put("clientSecret", clientSecret.trim())
+            .put("clientSecret", sanitizeCred(clientSecret))
             .toString()
         check(SecureKeyStore.writeSecret(context, SLOT_CUSTOM_OAUTH, payload)) {
             "Android Keystore encryption failed."
@@ -177,7 +198,9 @@ object GoogleAuth {
         }
 
         val cfg = effectiveOAuthConfig(context)
-        val secret = stored.clientSecret.ifBlank { cfg.clientSecret }
+        val secret = stored.clientSecret.ifBlank {
+            if (stored.clientId == cfg.clientId) cfg.clientSecret else ""
+        }
         val form = mutableMapOf(
             "client_id" to stored.clientId,
             "refresh_token" to stored.refreshToken,
