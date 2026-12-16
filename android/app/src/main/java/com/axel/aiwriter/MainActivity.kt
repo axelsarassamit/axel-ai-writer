@@ -56,6 +56,11 @@ class MainActivity : Activity() {
     private var selectedDefaultProfile = "natural"
     private var keyVisible = false
 
+    private var homeCloudContainer: LinearLayout? = null
+    private var settingsCloudContainer: LinearLayout? = null
+    private var cloudSyncBusy: Boolean = false
+    private var cloudSyncNotice: String = ""
+
     private fun dp(value: Int) = UiKit.dp(this, value)
 
     private var startupFailed = false
@@ -72,9 +77,21 @@ class MainActivity : Activity() {
             val (scroll, root) = buildScreen(savedInstanceState)
             setContentView(scroll)
             UiKit.applyEdgeToEdge(this, scroll, root)
+            refreshCloudSyncUi()
+            if (savedInstanceState == null) {
+                intent?.let { handleIncomingIntent(it) }
+            }
         }.onFailure { err ->
             startupFailed = true
             showStartupError(err)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!startupFailed) {
+            runCatching { handleIncomingIntent(intent) }
         }
     }
 
@@ -82,6 +99,7 @@ class MainActivity : Activity() {
         super.onResume()
         if (!startupFailed) {
             runCatching { refreshHomeState() }
+            runCatching { refreshCloudSyncUi() }
         }
     }
 
@@ -369,6 +387,12 @@ class MainActivity : Activity() {
         meter.addView(routingText)
         root.addView(meter, cardParams(bottomDp = 14))
 
+        // Google Drive & Gemini Skill Sync Card (Home)
+        val homeCloudWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        homeCloudContainer = homeCloudWrap
+        renderCloudSyncCardInto(homeCloudWrap)
+        root.addView(homeCloudWrap, cardParams(bottomDp = 14))
+
         // Bottom Controls
         val bottomActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         bottomActions.addView(
@@ -649,6 +673,12 @@ class MainActivity : Activity() {
             UiKit.fullWidthWrap(2, 14, this)
         )
 
+        // Google Drive & Gemini Skill Sync Card (Settings)
+        val settingsCloudWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        settingsCloudContainer = settingsCloudWrap
+        renderCloudSyncCardInto(settingsCloudWrap)
+        root.addView(settingsCloudWrap, cardParams(bottomDp = 14))
+
         // 5. App Updates & Licensing Card
         val updates = UiKit.card(this)
         updates.addView(UiKit.eyebrow(this, "APP UPDATES & LICENSING"))
@@ -880,7 +910,427 @@ class MainActivity : Activity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             )
+            return
         }
+        if (requestCode == REQ_EXPORT_SKILL_ZIP && resultCode == RESULT_OK && uri != null) {
+            runCatching {
+                val files = GeminiSkillSync.buildMatchMyWritingStyleSkill(this)
+                val zipBytes = GeminiSkillSync.buildMatchMyWritingStyleZipBytes(files)
+                contentResolver.openOutputStream(uri)?.use { it.write(zipBytes) }
+                    ?: error("Could not open destination file.")
+                cloudSyncNotice = "Exported match-my-writing-style.zip (ready for Windows / Gemini CLI)."
+                refreshCloudSyncUi()
+                android.widget.Toast.makeText(this, cloudSyncNotice, android.widget.Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                showCloudAlert("Export SKILL .zip", err.message ?: "Failed to export match-my-writing-style.zip.")
+            }
+            return
+        }
+        if (requestCode == REQ_IMPORT_SKILL_MD && resultCode == RESULT_OK && uri != null) {
+            runCatching {
+                val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("Could not read selected SKILL.md file.")
+                val parsed = GeminiSkillSync.parseMatchMyWritingStyleSkill(raw)
+                applyImportedSkill(parsed)
+            }.onFailure { err ->
+                showCloudAlert("Import SKILL.md", err.message ?: "Could not parse SKILL.md.")
+            }
+        }
+    }
+
+    private fun handleIncomingIntent(incoming: Intent) {
+        val uri = incoming.data ?: return
+        if (uri.scheme != "axel-writer") return
+        when (uri.host) {
+            "auth-bridge" -> {
+                val result = GoogleAuth.tryCompleteFromBridgeUri(this, uri) ?: return
+                if (!result.ok) {
+                    cloudSyncNotice = result.error ?: "Google connection via Web Studio failed."
+                    refreshCloudSyncUi()
+                    showCloudAlert("Web Studio Bridge", cloudSyncNotice)
+                    return
+                }
+                cloudSyncNotice = "Connected as ${result.email ?: "Google account"} via Web Studio. Checking Google Drive…"
+                refreshCloudSyncUi()
+                triggerPullFromDrive(autoAfterSignIn = true, connectedEmail = result.email)
+            }
+            "oauth-done" -> {
+                cloudSyncNotice = "Google Drive sign-in returned to Axel AI Writer."
+                refreshCloudSyncUi()
+                android.widget.Toast.makeText(this, cloudSyncNotice, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            "rewrite" -> {
+                val initialText = uri.getQueryParameter("text").orEmpty()
+                val initialAction = uri.getQueryParameter("action").orEmpty()
+                startActivity(
+                    Intent(this, ProcessTextActivity::class.java).apply {
+                        if (initialText.isNotBlank()) putExtra(ProcessTextActivity.EXTRA_INITIAL_TEXT, initialText)
+                        if (initialAction.isNotBlank()) putExtra(ProcessTextActivity.EXTRA_INITIAL_ACTION, initialAction)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun refreshCloudSyncUi() {
+        homeCloudContainer?.let { renderCloudSyncCardInto(it) }
+        settingsCloudContainer?.let { renderCloudSyncCardInto(it) }
+    }
+
+    private fun renderCloudSyncCardInto(container: LinearLayout) {
+        container.removeAllViews()
+        val card = UiKit.card(this)
+        card.addView(UiKit.eyebrow(this, "GOOGLE DRIVE & GEMINI SKILL SYNC"))
+
+        val status = GoogleAuth.status(this)
+        val lastSync = Prefs.lastDriveSyncedAt(this).orEmpty()
+        val headline = if (status.connected) {
+            val via = if (status.viaWebBridge) "Web Bridge" else "PKCE Loopback"
+            "Connected: ${status.email ?: "Google account"} ($via)"
+        } else {
+            "Cross-device sync offline — connect Google Drive to share voices with Windows & Gemini CLI"
+        }
+        card.addView(UiKit.body(this, headline, 14f, UiKit.TEXT_PRIMARY, true).apply {
+            setPadding(0, dp(6), 0, dp(4))
+        })
+
+        val oauthDesc = if (status.oauthConfigured) {
+            "OAuth client (${status.oauthSource}): ${status.oauthPreview ?: "configured"}"
+        } else {
+            "No bundled Desktop OAuth Client ID — use Quick Connect via Web Studio or add a custom Client ID."
+        }
+        val syncLine = if (lastSync.isNotBlank()) {
+            "Last Drive sync: ${formatSyncTimeLabel(lastSync)}  •  $oauthDesc"
+        } else {
+            "Last Drive sync: Never synced yet  •  $oauthDesc"
+        }
+        card.addView(UiKit.body(this, syncLine, 12f, UiKit.TEXT_SECONDARY))
+
+        if (cloudSyncNotice.isNotBlank()) {
+            card.addView(UiKit.body(this, cloudSyncNotice, 12f, UiKit.TEXT_PRIMARY).apply {
+                setPadding(0, dp(6), 0, 0)
+            })
+        }
+
+        val primaryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        if (status.connected) {
+            primaryRow.addView(
+                UiKit.primaryButton(this, if (cloudSyncBusy) "Syncing…" else "Pull & Merge", heightDp = 44) {
+                    if (!cloudSyncBusy) triggerPullFromDrive()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(8) }
+            )
+            primaryRow.addView(
+                UiKit.secondaryButton(this, "Save to Drive", heightDp = 44) {
+                    if (!cloudSyncBusy) confirmPushToDrive()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        } else if (status.oauthConfigured) {
+            primaryRow.addView(
+                UiKit.primaryButton(this, if (cloudSyncBusy) "Waiting…" else "Sign in with Google", heightDp = 44) {
+                    if (!cloudSyncBusy) startPkceGoogleSignIn()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f).apply { marginEnd = dp(8) }
+            )
+            primaryRow.addView(
+                UiKit.secondaryButton(this, "Web Studio Bridge", heightDp = 44) {
+                    startWebBridgeFlow()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        } else {
+            primaryRow.addView(
+                UiKit.primaryButton(this, "Quick Connect via Web Studio", heightDp = 44) {
+                    startWebBridgeFlow()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply { marginEnd = dp(8) }
+            )
+            primaryRow.addView(
+                UiKit.secondaryButton(this, "Custom OAuth ID", heightDp = 44) {
+                    showOAuthBridgeConfigDialog()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        }
+        card.addView(primaryRow)
+
+        val skillRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        skillRow.addView(
+            UiKit.secondaryButton(this, "Export SKILL .zip", heightDp = 42) {
+                launchExportSkillZip()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        skillRow.addView(
+            UiKit.secondaryButton(this, "Import SKILL.md", heightDp = 42) {
+                launchImportSkillMd()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        card.addView(skillRow)
+
+        val footerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        footerRow.addView(
+            UiKit.secondaryButton(this, "OAuth & Studio URL", heightDp = 40) {
+                showOAuthBridgeConfigDialog()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply {
+                if (status.connected) marginEnd = dp(8)
+            }
+        )
+        if (status.connected) {
+            footerRow.addView(
+                UiKit.secondaryButton(this, "Sign out", heightDp = 40) {
+                    confirmGoogleSignOut()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+            )
+        }
+        card.addView(footerRow)
+
+        container.addView(card)
+    }
+
+    private fun startWebBridgeFlow() {
+        cloudSyncNotice = "Opening Web Studio Quick Connect in your browser…"
+        refreshCloudSyncUi()
+        GoogleAuth.startWebStudioBridgeSignIn(this)
+    }
+
+    private fun startPkceGoogleSignIn() {
+        if (cloudSyncBusy) return
+        cloudSyncBusy = true
+        cloudSyncNotice = "Waiting for Google sign-in in your browser…"
+        refreshCloudSyncUi()
+        GoogleAuth.startPkceLoopbackSignIn(this, includeGmail = true) { result ->
+            cloudSyncBusy = false
+            if (!result.ok) {
+                cloudSyncNotice = result.error ?: "Google sign-in cancelled or failed."
+                refreshCloudSyncUi()
+                showCloudAlert("Google Sign-In", cloudSyncNotice)
+            } else {
+                cloudSyncNotice = "Signed in as ${result.email ?: "Google account"}. Checking Google Drive…"
+                refreshCloudSyncUi()
+                triggerPullFromDrive(autoAfterSignIn = true, connectedEmail = result.email)
+            }
+        }
+    }
+
+    private fun triggerPullFromDrive(autoAfterSignIn: Boolean = false, connectedEmail: String? = null) {
+        if (cloudSyncBusy) return
+        cloudSyncBusy = true
+        cloudSyncNotice = "Pulling settings & Voice Packs from Google Drive…"
+        refreshCloudSyncUi()
+        Thread {
+            val outcome = runCatching { DriveSync.pullAndMergeFromDrive(applicationContext) }
+            runOnUiThread {
+                cloudSyncBusy = false
+                outcome.onSuccess { res ->
+                    selectedTextModel = Prefs.textModel(this)
+                    selectedScreenshotModel = Prefs.screenshotModel(this)
+                    selectedDefaultVoice = Prefs.defaultVoice(this)
+                    selectedDefaultProfile = Prefs.defaultProfile(this)
+                    runCatching { refreshHomeState() }
+
+                    cloudSyncNotice = if (!res.found) {
+                        val prefix = if (autoAfterSignIn && !connectedEmail.isNullOrBlank()) "Connected as $connectedEmail. " else ""
+                        "${prefix}No Drive sync bundle found yet — tap 'Save to Drive' to publish your local setup."
+                    } else {
+                        val localNote = if (res.hasLocalNewerAdditions) " (kept newer local additions)" else ""
+                        val by = res.updatedBy?.let { " from $it" }.orEmpty()
+                        "Merged ${res.mergedVoicesCount} Voice Pack(s) and ${res.learnedSamplesCount} sample(s)$by$localNote."
+                    }
+                    refreshCloudSyncUi()
+                    android.widget.Toast.makeText(this, cloudSyncNotice, android.widget.Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    cloudSyncNotice = err.message ?: "Google Drive pull failed."
+                    refreshCloudSyncUi()
+                    showCloudAlert("Google Drive Sync", cloudSyncNotice)
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun confirmPushToDrive() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Save to Google Drive?")
+            .setMessage("Uploads your Axel Style Rules, Custom Voice Packs, learned samples, and updates match-my-writing-style/SKILL.md in Google Drive.")
+            .setPositiveButton("Upload") { _, _ ->
+                if (cloudSyncBusy) return@setPositiveButton
+                cloudSyncBusy = true
+                cloudSyncNotice = "Uploading settings & match-my-writing-style to Google Drive…"
+                refreshCloudSyncUi()
+                Thread {
+                    val outcome = runCatching { DriveSync.pushToDrive(applicationContext) }
+                    runOnUiThread {
+                        cloudSyncBusy = false
+                        outcome.onSuccess { res ->
+                            cloudSyncNotice = "Saved ${res.voiceCount} custom Voice Pack(s) & match-my-writing-style to Google Drive."
+                            refreshCloudSyncUi()
+                            android.widget.Toast.makeText(this, cloudSyncNotice, android.widget.Toast.LENGTH_LONG).show()
+                        }.onFailure { err ->
+                            cloudSyncNotice = err.message ?: "Google Drive upload failed."
+                            refreshCloudSyncUi()
+                            showCloudAlert("Save to Drive", cloudSyncNotice)
+                        }
+                    }
+                }.apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showOAuthBridgeConfigDialog() {
+        val cfg = GoogleAuth.effectiveOAuthConfig(this)
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        wrapper.addView(UiKit.body(this, "Web Studio Bridge URL (used for Quick Connect)", 12f, UiKit.TEXT_SECONDARY, true))
+        val studioInput = android.widget.EditText(this).apply {
+            setText(Prefs.studioBridgeUrl(this@MainActivity))
+            hint = Prefs.DEFAULT_STUDIO_BRIDGE_URL
+            setSingleLine(true)
+        }
+        wrapper.addView(studioInput)
+
+        wrapper.addView(UiKit.body(this, "Custom Google Desktop OAuth Client ID (optional)", 12f, UiKit.TEXT_SECONDARY, true).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+        val clientIdInput = android.widget.EditText(this).apply {
+            if (cfg.source == "custom") setText(cfg.clientId)
+            hint = "123456789-abc.apps.googleusercontent.com"
+            setSingleLine(true)
+        }
+        wrapper.addView(clientIdInput)
+
+        wrapper.addView(UiKit.body(this, "Desktop Client Secret (optional)", 12f, UiKit.TEXT_SECONDARY, true).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+        val clientSecretInput = android.widget.EditText(this).apply {
+            hint = "Leave blank if using Web Studio Bridge"
+            setSingleLine(true)
+        }
+        wrapper.addView(clientSecretInput)
+
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Google OAuth & Studio Bridge")
+            .setView(wrapper)
+            .setPositiveButton("Save") { _, _ ->
+                val url = studioInput.text.toString().trim().ifBlank { Prefs.DEFAULT_STUDIO_BRIDGE_URL }
+                Prefs.saveStudioBridgeUrl(this, url)
+                val customId = clientIdInput.text.toString().trim()
+                val customSecret = clientSecretInput.text.toString().trim()
+                if (customId.isNotBlank()) {
+                    runCatching {
+                        GoogleAuth.saveCustomOAuthConfig(this, customId, customSecret)
+                    }.onFailure { err ->
+                        showCloudAlert("Invalid OAuth Client ID", err.message ?: "Check your Client ID format.")
+                    }
+                }
+                cloudSyncNotice = "Updated Web Studio / OAuth configuration."
+                refreshCloudSyncUi()
+            }
+            .setNeutralButton("Reset Custom") { _, _ ->
+                GoogleAuth.clearCustomOAuthConfig(this)
+                Prefs.saveStudioBridgeUrl(this, Prefs.DEFAULT_STUDIO_BRIDGE_URL)
+                cloudSyncNotice = "Reset to default Web Studio URL and bundled OAuth settings."
+                refreshCloudSyncUi()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmGoogleSignOut() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Sign out of Google?")
+            .setMessage("Removes your Google Drive & Gmail tokens from this Android device. Your local Voice Packs remain saved.")
+            .setPositiveButton("Sign out") { _, _ ->
+                GoogleAuth.signOut(this)
+                cloudSyncNotice = "Signed out of Google Drive."
+                refreshCloudSyncUi()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchExportSkillZip() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "match-my-writing-style.zip")
+        }
+        startActivityForResult(intent, REQ_EXPORT_SKILL_ZIP)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchImportSkillMd() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/markdown", "text/plain", "application/octet-stream"))
+        }
+        startActivityForResult(intent, REQ_IMPORT_SKILL_MD)
+    }
+
+    private fun applyImportedSkill(parsed: GeminiSkillSync.ParsedSkillImport) {
+        val localSettings = DriveSync.localSettingsSnapshot(this)
+        val merged = DriveSync.mergeRemoteWithLocal(
+            remoteSettings = localSettings.copy(
+                axelStyle = parsed.axelStyle.ifBlank { localSettings.axelStyle },
+                defaultVoice = parsed.defaultVoice ?: localSettings.defaultVoice,
+                defaultProfile = parsed.defaultProfile ?: localSettings.defaultProfile
+            ),
+            remoteVoices = parsed.customVoices ?: VoiceStore.customVoices(this),
+            remoteLearned = parsed.learnedSamples ?: VoiceStore.allLearnedSamples(this),
+            localSettings = localSettings,
+            localVoices = VoiceStore.customVoices(this),
+            localLearned = VoiceStore.allLearnedSamples(this),
+            lastSyncedAt = null
+        )
+        DriveSync.applyMergedState(
+            this,
+            merged,
+            Prefs.lastDriveSyncedAt(this)?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString()
+        )
+        selectedTextModel = Prefs.textModel(this)
+        selectedScreenshotModel = Prefs.screenshotModel(this)
+        selectedDefaultVoice = Prefs.defaultVoice(this)
+        selectedDefaultProfile = Prefs.defaultProfile(this)
+        runCatching { refreshHomeState() }
+        cloudSyncNotice = "Imported ${parsed.mode} SKILL.md (${merged.customVoices.size} custom Voice Pack(s))."
+        refreshCloudSyncUi()
+        android.widget.Toast.makeText(this, cloudSyncNotice, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun showCloudAlert(title: String, message: String) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun formatSyncTimeLabel(iso: String): String {
+        val clean = iso.trim()
+        return if (clean.length >= 16) clean.substring(0, 16).replace('T', ' ') + " UTC" else clean
     }
 
     override fun onDestroy() {
@@ -940,6 +1390,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_PICK_IMAGE = 42
+        private const val REQ_EXPORT_SKILL_ZIP = 43
+        private const val REQ_IMPORT_SKILL_MD = 44
         private const val STATE_API_KEY = "state_api_key"
         private const val STATE_TEXT_MODEL = "state_text_model"
         private const val STATE_SCREENSHOT_MODEL = "state_screenshot_model"

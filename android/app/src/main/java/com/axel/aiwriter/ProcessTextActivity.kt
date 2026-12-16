@@ -91,84 +91,124 @@ class ProcessTextActivity : Activity() {
 
     private fun dp(value: Int) = UiKit.dp(this, value)
 
+    private var startupFailed = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            readOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
+            canReplace = intent.action == Intent.ACTION_PROCESS_TEXT && !readOnly
 
-        readOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
-        canReplace = intent.action == Intent.ACTION_PROCESS_TEXT && !readOnly
+            val selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
+            val extraInitialText = intent.getStringExtra(EXTRA_INITIAL_TEXT).orEmpty()
+            val extraInitialAction = intent.getStringExtra(EXTRA_INITIAL_ACTION).orEmpty()
+            val isSendAction = intent.action == Intent.ACTION_SEND
+            val sharedText = if (isSendAction) {
+                intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                    ?: intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
+                        ?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() }
+                    ?: ""
+            } else ""
 
-        val selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
-        val isSendAction = intent.action == Intent.ACTION_SEND
-        val sharedText = if (isSendAction) {
-            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-                ?: intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
-                    ?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() }
-                ?: ""
-        } else ""
+            val sharedImageUri = if (isSendAction && intent.type?.startsWith("image/") == true) {
+                intent.parcelableUri(Intent.EXTRA_STREAM) ?: intent.clipData?.getItemAt(0)?.uri
+            } else null
 
-        val sharedImageUri = if (isSendAction && intent.type?.startsWith("image/") == true) {
-            intent.parcelableUri(Intent.EXTRA_STREAM) ?: intent.clipData?.getItemAt(0)?.uri
-        } else null
-
-        if (savedInstanceState != null) {
-            selectedAction = savedInstanceState.getString(STATE_ACTION) ?: "rewrite"
-            selectedVoice = savedInstanceState.getString(STATE_VOICE) ?: Prefs.resolvedInitialVoice(this)
-            selectedProfile = savedInstanceState.getString(STATE_PROFILE) ?: Prefs.resolvedInitialProfile(this)
-            autoTriggered = savedInstanceState.getBoolean(STATE_AUTO_TRIGGERED, true)
-            draftHistory.clear()
-            savedInstanceState.getStringArrayList(STATE_DRAFTS)?.let { draftHistory.addAll(it) }
-            draftIndex = savedInstanceState.getInt(STATE_DRAFT_INDEX, draftHistory.lastIndex)
-            loadedImage = ImageUtils.loadFromCache(savedInstanceState.getString(STATE_IMAGE_CACHE))
-        } else {
-            ImageUtils.clearCache(this)
-            selectedVoice = Prefs.resolvedInitialVoice(this)
-            selectedProfile = Prefs.resolvedInitialProfile(this)
-            if (sharedImageUri != null) {
-                selectedAction = "answer"
+            if (savedInstanceState != null) {
+                selectedAction = savedInstanceState.getString(STATE_ACTION) ?: "rewrite"
+                selectedVoice = savedInstanceState.getString(STATE_VOICE) ?: Prefs.resolvedInitialVoice(this)
+                selectedProfile = savedInstanceState.getString(STATE_PROFILE) ?: Prefs.resolvedInitialProfile(this)
+                autoTriggered = savedInstanceState.getBoolean(STATE_AUTO_TRIGGERED, true)
+                draftHistory.clear()
+                savedInstanceState.getStringArrayList(STATE_DRAFTS)?.let { draftHistory.addAll(it) }
+                draftIndex = savedInstanceState.getInt(STATE_DRAFT_INDEX, draftHistory.lastIndex)
+                loadedImage = ImageUtils.loadFromCache(savedInstanceState.getString(STATE_IMAGE_CACHE))
+            } else {
+                ImageUtils.clearCache(this)
+                selectedVoice = Prefs.resolvedInitialVoice(this)
+                selectedProfile = Prefs.resolvedInitialProfile(this)
+                if (extraInitialAction in setOf("rewrite", "answer", "shorter", "fix_english", "translate", "custom")) {
+                    selectedAction = extraInitialAction
+                } else if (sharedImageUri != null) {
+                    selectedAction = "answer"
+                }
             }
-        }
 
-        val initialSource = savedInstanceState?.getString(STATE_SOURCE)
-            ?: selectedText.ifBlank { sharedText }
-        hasIncomingInput = selectedText.isNotBlank() || sharedText.isNotBlank() || sharedImageUri != null
+            val initialSource = savedInstanceState?.getString(STATE_SOURCE)
+                ?: selectedText.ifBlank { sharedText.ifBlank { extraInitialText } }
+            hasIncomingInput = selectedText.isNotBlank() || sharedText.isNotBlank() || sharedImageUri != null
 
-        setContentView(buildScreen(initialSource, savedInstanceState))
+            val (scroll, root) = buildScreen(initialSource, savedInstanceState)
+            setContentView(scroll)
+            UiKit.applyEdgeToEdge(this, scroll, root)
 
-        if (savedInstanceState != null) {
-            val savedResult = savedInstanceState.getString(STATE_RESULT).orEmpty()
-            if (savedResult.isNotBlank() || draftHistory.isNotEmpty()) {
-                result.setText(savedResult.ifBlank { draftHistory.getOrNull(draftIndex).orEmpty() })
-                outputPanel.visibility = View.VISIBLE
-                updateDraftControls()
+            if (savedInstanceState != null) {
+                val savedResult = savedInstanceState.getString(STATE_RESULT).orEmpty()
+                if (savedResult.isNotBlank() || draftHistory.isNotEmpty()) {
+                    result.setText(savedResult.ifBlank { draftHistory.getOrNull(draftIndex).orEmpty() })
+                    outputPanel.visibility = View.VISIBLE
+                    updateDraftControls()
+                }
+            } else if (sharedImageUri != null) {
+                loadSharedImageAsync(sharedImageUri, autoStartAfterLoad = Prefs.autoGenerateOnSelection(this))
+            } else if (hasIncomingInput && Prefs.autoGenerateOnSelection(this) && !autoTriggered && Prefs.apiKey(this).isNotBlank()) {
+                autoTriggered = true
+                source.post { generate() }
+            } else if (extraInitialText.isNotBlank() && extraInitialAction !in setOf("translate", "custom") && !autoTriggered && Prefs.apiKey(this).isNotBlank()) {
+                autoTriggered = true
+                source.post { generate() }
             }
-        } else if (sharedImageUri != null) {
-            loadSharedImageAsync(sharedImageUri, autoStartAfterLoad = Prefs.autoGenerateOnSelection(this))
-        } else if (hasIncomingInput && Prefs.autoGenerateOnSelection(this) && !autoTriggered && Prefs.apiKey(this).isNotBlank()) {
-            autoTriggered = true
-            source.post { generate() }
+        }.onFailure { err ->
+            startupFailed = true
+            showStartupError(err)
         }
+    }
+
+    private fun showStartupError(err: Throwable) {
+        val trace = err.stackTraceToString()
+        val scroll = ScrollView(this).apply { setBackgroundColor(UiKit.BG) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(40), dp(20), dp(28))
+            addView(UiKit.heading(this@ProcessTextActivity, "Writer Studio error", 22f))
+            addView(UiKit.body(this@ProcessTextActivity, err.message ?: err.javaClass.simpleName, 14f, UiKit.CORAL).apply {
+                setPadding(0, dp(8), 0, dp(12))
+            })
+            addView(UiKit.primaryButton(this@ProcessTextActivity, "Copy crash log") {
+                copyToClipboard("Crash log", trace, "Crash log copied")
+            })
+            addView(UiKit.body(this@ProcessTextActivity, trace, 11f, UiKit.TEXT_MUTED).apply {
+                setPadding(0, dp(14), 0, 0)
+            })
+        }
+        scroll.addView(box)
+        setContentView(scroll)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshVoiceAndProfileUI()
+        if (!startupFailed) {
+            runCatching { refreshVoiceAndProfileUI() }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString(STATE_SOURCE, source.text.toString())
-        outState.putString(STATE_INSTRUCTIONS, instructions.text.toString())
-        outState.putString(STATE_RESULT, result.text.toString())
-        outState.putString(STATE_ACTION, selectedAction)
-        outState.putString(STATE_VOICE, selectedVoice)
-        outState.putString(STATE_PROFILE, selectedProfile)
-        outState.putStringArrayList(STATE_DRAFTS, draftHistory)
-        outState.putInt(STATE_DRAFT_INDEX, draftIndex)
-        outState.putString(STATE_IMAGE_CACHE, loadedImage?.cachePath)
-        outState.putBoolean(STATE_AUTO_TRIGGERED, autoTriggered)
+        if (!startupFailed && ::source.isInitialized) {
+            outState.putString(STATE_SOURCE, source.text.toString())
+            outState.putString(STATE_INSTRUCTIONS, instructions.text.toString())
+            outState.putString(STATE_RESULT, result.text.toString())
+            outState.putString(STATE_ACTION, selectedAction)
+            outState.putString(STATE_VOICE, selectedVoice)
+            outState.putString(STATE_PROFILE, selectedProfile)
+            outState.putStringArrayList(STATE_DRAFTS, draftHistory)
+            outState.putInt(STATE_DRAFT_INDEX, draftIndex)
+            outState.putString(STATE_IMAGE_CACHE, loadedImage?.cachePath)
+            outState.putBoolean(STATE_AUTO_TRIGGERED, autoTriggered)
+        }
     }
 
-    private fun buildScreen(sourceText: String, savedInstanceState: Bundle?): View {
+    private fun buildScreen(sourceText: String, savedInstanceState: Bundle?): Pair<ScrollView, LinearLayout> {
         screenScroll = ScrollView(this).apply { setBackgroundColor(UiKit.BG) }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
@@ -514,8 +554,7 @@ class ProcessTextActivity : Activity() {
 
         root.addView(outputPanel)
         screenScroll.addView(root)
-        UiKit.applyEdgeToEdge(this, screenScroll, root)
-        return screenScroll
+        return screenScroll to root
     }
 
     private fun selectAction(actionId: String) {
@@ -888,6 +927,8 @@ class ProcessTextActivity : Activity() {
     }
 
     companion object {
+        const val EXTRA_INITIAL_TEXT = "com.axel.aiwriter.extra.INITIAL_TEXT"
+        const val EXTRA_INITIAL_ACTION = "com.axel.aiwriter.extra.INITIAL_ACTION"
         private const val REQ_SWAP_IMAGE = 88
         private const val STATE_SOURCE = "state_source"
         private const val STATE_INSTRUCTIONS = "state_instructions"

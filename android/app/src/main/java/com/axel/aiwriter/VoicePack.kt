@@ -146,8 +146,8 @@ data class VoicePack(
         }
         if (fewShotSamples.isNotEmpty()) {
             appendLine("Style-only writing samples (imitate rhythm, vocabulary, and structure ONLY; never copy facts from these samples):")
-            fewShotSamples.take(3).forEachIndexed { idx, sample ->
-                appendLine("[Sample ${idx + 1}] ${sample.trim().take(500)}")
+            fewShotSamples.take(4).forEachIndexed { idx, sample ->
+                appendLine("[Sample ${idx + 1}] ${sample.trim().take(600)}")
             }
         }
     }.trim()
@@ -416,6 +416,43 @@ object VoiceStore {
             .getOrDefault(JSONObject())
         obj.remove(voiceId)
         prefs.edit().putString(KEY_LEARNED_SAMPLES, obj.toString()).apply()
+    }
+
+    fun allLearnedSamples(context: Context): Map<String, List<String>> {
+        val raw = context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+            .getString(KEY_LEARNED_SAMPLES, "{}") ?: "{}"
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = linkedMapOf<String, List<String>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val vid = keys.next()
+                val arr = obj.optJSONArray(vid) ?: continue
+                val items = (0 until arr.length()).mapNotNull { idx ->
+                    arr.optString(idx, "").trim().takeIf { it.isNotBlank() }
+                }
+                if (items.isNotEmpty()) result[vid] = items
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    fun replaceAllVoices(context: Context, voices: List<VoicePack>) {
+        persistVoices(context, voices)
+    }
+
+    fun replaceAllLearnedSamples(context: Context, samples: Map<String, List<String>>) {
+        val obj = JSONObject()
+        samples.forEach { (voiceId, list) ->
+            val clean = list.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(MAX_SAMPLES_PER_VOICE)
+            if (clean.isNotEmpty()) {
+                obj.put(voiceId, JSONArray(clean))
+            }
+        }
+        context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LEARNED_SAMPLES, obj.toString())
+            .apply()
     }
 
     private fun persistVoices(context: Context, voices: List<VoicePack>) {

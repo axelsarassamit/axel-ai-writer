@@ -8,9 +8,19 @@ val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
 val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
 
+fun escapeBuildConfigString(raw: String?): String =
+    (raw ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
+
+val googleDesktopClientId = escapeBuildConfigString(System.getenv("GOOGLE_DESKTOP_CLIENT_ID"))
+val googleDesktopClientSecret = escapeBuildConfigString(System.getenv("GOOGLE_DESKTOP_CLIENT_SECRET"))
+
 android {
     namespace = "com.axel.aiwriter"
     compileSdk = 35
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -21,8 +31,11 @@ android {
         applicationId = "com.axel.aiwriter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "2.0.2"
+        versionCode = 43
+        versionName = "2.2.0"
+
+        buildConfigField("String", "GOOGLE_DESKTOP_CLIENT_ID", "\"$googleDesktopClientId\"")
+        buildConfigField("String", "GOOGLE_DESKTOP_CLIENT_SECRET", "\"$googleDesktopClientSecret\"")
     }
 
     signingConfigs {
