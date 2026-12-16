@@ -32,8 +32,12 @@ object Prefs {
     private const val KEY_LAST_VOICE = "last_voice_v1"
     private const val KEY_LAST_PROFILE = "last_profile_v1"
     private const val KEY_AUTO_GENERATE = "auto_generate_v1"
+    private const val KEY_LAST_DRIVE_SYNC = "last_drive_synced_at_v1"
+    private const val KEY_STUDIO_BRIDGE_URL = "studio_bridge_url_v1"
 
     const val AUTO_MODEL = "auto"
+    const val DEFAULT_STUDIO_BRIDGE_URL =
+        "https://ais-pre-pxziengrlfrae45w5s4fte-863259943949.asia-northeast1.run.app"
     internal const val MODEL_404_TTL_MS = 24L * 60L * 60L * 1000L
 
     data class ModelOption(val id: String, val label: String)
@@ -169,8 +173,6 @@ object Prefs {
         unavailableTimestamps: Map<String, Long> = emptyMap(),
         nowMs: Long = System.currentTimeMillis()
     ): List<String> {
-        if (selectedModel != AUTO_MODEL) return listOf(selectedModel)
-
         val baseOrder = when {
             hasImage -> IMAGE_AUTO_ORDER
             action == "custom" -> CUSTOM_AUTO_ORDER
@@ -193,6 +195,22 @@ object Prefs {
         } else {
             activeList
         }.toMutableList()
+
+        if (selectedModel != AUTO_MODEL) {
+            val failedAt = unavailableTimestamps[selectedModel]
+            val cooledDown = failedAt != null && (nowMs - failedAt) < MODEL_404_TTL_MS
+            if (selectedModel != "gemini-4-hydrogen" && !cooledDown) {
+                return listOf(selectedModel)
+            }
+            // Hosted alias (gemini-4-hydrogen) or cooled-down model falls back through real Gemini models
+            if (!cooledDown) {
+                ordered.remove(selectedModel)
+                ordered.add(0, selectedModel)
+            } else {
+                ordered.remove(selectedModel)
+            }
+            return ordered
+        }
 
         if (!lastWorkingModel.isNullOrBlank() && lastWorkingModel in ordered) {
             ordered.remove(lastWorkingModel)
@@ -326,10 +344,74 @@ object Prefs {
         return if (candidate in validProfiles) candidate else "natural"
     }
 
+    fun lastVoice(context: Context): String =
+        preferences(context).getString(KEY_LAST_VOICE, null) ?: defaultVoice(context)
+
+    fun lastProfile(context: Context): String =
+        preferences(context).getString(KEY_LAST_PROFILE, null) ?: defaultProfile(context)
+
     fun recordLastStyle(context: Context, voiceId: String, profileId: String) {
         preferences(context).edit()
             .putString(KEY_LAST_VOICE, voiceId)
             .putString(KEY_LAST_PROFILE, profileId)
+            .apply()
+    }
+
+    fun lastDriveSyncedAt(context: Context): String? =
+        preferences(context).getString(KEY_LAST_DRIVE_SYNC, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLastDriveSyncedAt(context: Context, iso: String?) {
+        val editor = preferences(context).edit()
+        if (iso.isNullOrBlank()) {
+            editor.remove(KEY_LAST_DRIVE_SYNC)
+        } else {
+            editor.putString(KEY_LAST_DRIVE_SYNC, iso)
+        }
+        editor.apply()
+    }
+
+    fun studioBridgeUrl(context: Context): String =
+        preferences(context).getString(KEY_STUDIO_BRIDGE_URL, null)
+            ?.trim()
+            ?.takeIf { it.startsWith("https://") }
+            ?: DEFAULT_STUDIO_BRIDGE_URL
+
+    fun saveStudioBridgeUrl(context: Context, url: String) {
+        val clean = url.trim().trimEnd('/')
+        val editor = preferences(context).edit()
+        if (clean.startsWith("https://")) {
+            editor.putString(KEY_STUDIO_BRIDGE_URL, clean)
+        } else {
+            editor.remove(KEY_STUDIO_BRIDGE_URL)
+        }
+        editor.apply()
+    }
+
+    fun saveSyncSettings(
+        context: Context,
+        textModel: String,
+        screenshotModel: String,
+        style: String,
+        defaultVoice: String,
+        defaultProfile: String,
+        rememberLastStyle: Boolean,
+        lastVoice: String,
+        lastProfile: String,
+        autoGenerateOnSelection: Boolean
+    ) {
+        val validText = validModel(textModel, allTextModelOptions(context))
+        val validImage = validModel(screenshotModel, allImageModelOptions(context))
+        preferences(context).edit()
+            .putString(KEY_TEXT_MODEL, validText)
+            .putString(KEY_SCREENSHOT_MODEL, validImage)
+            .putString(KEY_LEGACY_MODEL, validText)
+            .putString(KEY_STYLE, style.trim().ifBlank { defaultStyle(context) })
+            .putString(KEY_DEFAULT_VOICE, defaultVoice)
+            .putString(KEY_DEFAULT_PROFILE, defaultProfile)
+            .putBoolean(KEY_REMEMBER_STYLE, rememberLastStyle)
+            .putString(KEY_LAST_VOICE, lastVoice)
+            .putString(KEY_LAST_PROFILE, lastProfile)
+            .putBoolean(KEY_AUTO_GENERATE, autoGenerateOnSelection)
             .apply()
     }
 
@@ -359,8 +441,20 @@ object Prefs {
             .apply()
     }
 
-    private fun validModel(value: String, options: List<ModelOption>): String =
-        options.firstOrNull { it.id == value.trim() }?.id ?: AUTO_MODEL
+    internal fun isValidModelId(value: String): Boolean {
+        val clean = value.trim()
+        return clean == AUTO_MODEL || MODEL_ID_REGEX.matches(clean)
+    }
+
+    private fun validModel(value: String, options: List<ModelOption>): String {
+        val clean = value.trim()
+        if (options.any { it.id == clean } || isValidModelId(clean)) {
+            return clean
+        }
+        return AUTO_MODEL
+    }
+
+    private val MODEL_ID_REGEX = Regex("^gemini-[a-z0-9.-]+$", RegexOption.IGNORE_CASE)
 
     private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     private fun preferences(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)

@@ -25,18 +25,12 @@ object SecureKeyStore {
         val encB64 = secrets.getString(KEY_ENC, null)
         val ivB64 = secrets.getString(KEY_IV, null)
         if (!encB64.isNullOrBlank() && !ivB64.isNullOrBlank()) {
-            val decrypted = runCatching {
-                val cipherBytes = Base64.getDecoder().decode(encB64)
-                val iv = Base64.getDecoder().decode(ivB64)
-                val cipher = Cipher.getInstance(TRANSFORMATION)
-                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-                String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim()
-            }.getOrNull()
+            val decrypted = decryptSlot(encB64, ivB64)
             if (decrypted != null) {
                 clearLegacyKey(context)
                 return decrypted
             }
-            secrets.edit().clear().apply()
+            secrets.edit().remove(KEY_ENC).remove(KEY_IV).apply()
         }
 
         val legacyPrefs = context.getSharedPreferences(LEGACY_FILE, Context.MODE_PRIVATE)
@@ -49,10 +43,10 @@ object SecureKeyStore {
 
     fun writeApiKey(context: Context, rawKey: String) {
         val clean = rawKey.trim()
-        clearLegacyKey(context)
         val secrets = context.getSharedPreferences(SECRETS_FILE, Context.MODE_PRIVATE)
         if (clean.isBlank()) {
-            secrets.edit().clear().apply()
+            secrets.edit().remove(KEY_ENC).remove(KEY_IV).apply()
+            clearLegacyKey(context)
             return
         }
 
@@ -61,7 +55,54 @@ object SecureKeyStore {
             .putString(KEY_ENC, Base64.getEncoder().encodeToString(encrypted.first))
             .putString(KEY_IV, Base64.getEncoder().encodeToString(encrypted.second))
             .apply()
+        clearLegacyKey(context)
     }
+
+    fun readSecret(context: Context, slot: String): String {
+        val secrets = context.getSharedPreferences(SECRETS_FILE, Context.MODE_PRIVATE)
+        val encKey = "${slot}_enc"
+        val ivKey = "${slot}_iv"
+        val encB64 = secrets.getString(encKey, null) ?: return ""
+        val ivB64 = secrets.getString(ivKey, null) ?: return ""
+        if (encB64.isBlank() || ivB64.isBlank()) return ""
+        val decrypted = decryptSlot(encB64, ivB64)
+        if (decrypted == null) {
+            secrets.edit().remove(encKey).remove(ivKey).apply()
+            return ""
+        }
+        return decrypted
+    }
+
+    fun writeSecret(context: Context, slot: String, plainText: String): Boolean {
+        val clean = plainText.trim()
+        if (clean.isBlank()) {
+            clearSecret(context, slot)
+            return true
+        }
+        val encrypted = encryptWithRetry(clean) ?: return false
+        val secrets = context.getSharedPreferences(SECRETS_FILE, Context.MODE_PRIVATE)
+        secrets.edit()
+            .putString("${slot}_enc", Base64.getEncoder().encodeToString(encrypted.first))
+            .putString("${slot}_iv", Base64.getEncoder().encodeToString(encrypted.second))
+            .apply()
+        return true
+    }
+
+    fun clearSecret(context: Context, slot: String) {
+        val secrets = context.getSharedPreferences(SECRETS_FILE, Context.MODE_PRIVATE)
+        secrets.edit()
+            .remove("${slot}_enc")
+            .remove("${slot}_iv")
+            .apply()
+    }
+
+    private fun decryptSlot(encB64: String, ivB64: String): String? = runCatching {
+        val cipherBytes = Base64.getDecoder().decode(encB64)
+        val iv = Base64.getDecoder().decode(ivB64)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim()
+    }.getOrNull()
 
     private fun clearLegacyKey(context: Context) {
         val legacyPrefs = context.getSharedPreferences(LEGACY_FILE, Context.MODE_PRIVATE)

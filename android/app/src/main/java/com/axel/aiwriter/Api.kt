@@ -361,6 +361,7 @@ object Api {
         traits: VoiceTraits,
         bannedTerms: List<String>,
         samples: List<String>,
+        channelSummary: String = "",
         existingPack: VoicePack? = null,
         refinementFeedback: String = "",
         cancelToken: CancelToken? = null
@@ -374,14 +375,14 @@ object Api {
         val t = traits.clamped()
         val systemPrompt = """
             You are a linguistic style analyst creating a portable writing-voice profile ("axel.voice-pack.v1").
-            Analyze the user's writing samples carefully and extract concrete, reproducible style rules without inventing facts or biographical details.
+            Analyze the user's writing samples carefully across channels (chats, emails, documents) and extract concrete, reproducible style rules without inventing facts or biographical details.
             Return ONLY valid JSON with these exact keys:
             {
               "summary": "1-2 crisp sentences describing the voice cadence, attitude, and word choice.",
-              "dos": ["4 to 6 concrete rules to follow"],
-              "donts": ["4 to 6 concrete habits/phrases/patterns to avoid"],
+              "dos": ["5 to 7 concrete rules including cadence, openings/closings, and punctuation"],
+              "donts": ["5 to 7 concrete habits/phrases/patterns to avoid"],
               "bannedTerms": ["specific AI clichés or punctuation to ban"],
-              "rulesMarkdown": "A well-structured markdown guide (sections: Core Cadence, Word Choice, Formatting & Punctuation, Self-Check) tailored strictly to these samples and trait dials."
+              "rulesMarkdown": "A well-structured markdown guide (sections: Core Cadence, Word Choice, Channel Adaptations, Formatting & Punctuation, Self-Check) tailored strictly to these samples and trait dials."
             }
         """.trimIndent()
 
@@ -389,6 +390,9 @@ object Api {
             appendLine("Voice Name: ${voiceName.trim().ifBlank { "My Custom Voice" }}")
             if (roleTag.isNotBlank()) appendLine("Primary Use / Context: $roleTag")
             appendLine("Desired Trait Dials (1=low, 5=high): ${t.summaryLine()}")
+            if (channelSummary.isNotBlank()) {
+                appendLine("Corpus Channel Mix: ${channelSummary.trim()}")
+            }
             if (bannedTerms.isNotEmpty()) {
                 appendLine("User-banned words/punctuation: ${bannedTerms.joinToString(", ")}")
             }
@@ -399,8 +403,8 @@ object Api {
             }
             if (cleanSamples.isNotEmpty()) {
                 appendLine("\nWriting Samples to Analyze:")
-                cleanSamples.take(6).forEachIndexed { idx, sample ->
-                    appendLine("\n--- SAMPLE ${idx + 1} ---\n${sample.take(2500)}")
+                cleanSamples.take(24).forEachIndexed { idx, sample ->
+                    appendLine("\n--- SAMPLE ${idx + 1} ---\n${sample.take(2000)}")
                 }
             }
         }
@@ -423,7 +427,7 @@ object Api {
             cancelToken?.attach(connection)
             connection.requestMethod = "POST"
             connection.connectTimeout = 20_000
-            connection.readTimeout = 60_000
+            connection.readTimeout = 75_000
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             connection.setRequestProperty("X-goog-api-key", apiKey)
@@ -437,7 +441,9 @@ object Api {
             val (finished, _) = parseGenerateResponse(raw)
             val targetId = existingPack?.id ?: VoicePack.newVoiceId(voiceName)
             val nextVersion = (existingPack?.version ?: 0) + 1
-            val mergedSamples = (cleanSamples + (existingPack?.fewShotSamples ?: emptyList())).distinct().take(5)
+            val headerRx = Regex("^\\[[A-Z]+\\s*·\\s*[a-z-]+]\\n")
+            val strippedSamples = cleanSamples.map { it.replace(headerRx, "").trim() }.filter { it.isNotBlank() }
+            val mergedSamples = (strippedSamples + (existingPack?.fewShotSamples ?: emptyList())).distinct().take(6)
             return VoicePack.parseTrainingResponse(
                 rawModelOutput = finished,
                 id = targetId,
@@ -448,6 +454,82 @@ object Api {
                 samples = mergedSamples,
                 version = nextVersion
             )
+        } finally {
+            cancelToken?.detach(connection)
+            runCatching { connection.disconnect() }
+        }
+    }
+
+    fun extractScreenshotVoiceSamples(
+        apiKey: String,
+        model: String,
+        imageBytes: ByteArray,
+        imageMimeType: String = "image/jpeg",
+        senderHint: String = "",
+        cancelToken: CancelToken? = null
+    ): Pair<List<String>, TokenUsage> {
+        require(apiKey.isNotBlank()) { "Add your Gemini API key in Settings first." }
+        val cleanHint = senderHint.trim()
+        val prompt = if (cleanHint.isNotBlank()) {
+            "Extract ONLY the exact messages written by \"$cleanHint\" (or the right-hand outgoing chat bubbles sent by the user) from this screenshot. Preserve their exact wording, spelling, and punctuation. Return JSON with a \"samples\" string array. Ignore incoming messages from other people, timestamps, and UI chrome."
+        } else {
+            "Extract ONLY the outgoing messages written by the user (typically the right-side sent bubbles in chat apps, or the main authored body in an email/document screenshot). Preserve exact wording, spelling, and punctuation. Return JSON with a \"samples\" string array. Ignore incoming messages from other people, timestamps, and UI chrome."
+        }
+
+        val parts = JSONArray()
+            .put(JSONObject().put("text", prompt))
+            .put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", imageMimeType)
+                        .put("data", Base64.getEncoder().encodeToString(imageBytes))
+                )
+            )
+        val schema = JSONObject()
+            .put("type", "OBJECT")
+            .put("properties", JSONObject().put("samples", JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))))
+            .put("required", JSONArray().put("samples"))
+
+        val generation = JSONObject()
+            .put("maxOutputTokens", 2048)
+            .put("temperature", 0.2)
+            .put("responseMimeType", "application/json")
+            .put("responseSchema", schema)
+
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put("generationConfig", generation)
+            .toString()
+
+        val connection = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            .openConnection() as HttpURLConnection
+        try {
+            cancelToken?.attach(connection)
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 20_000
+            connection.readTimeout = 60_000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("X-goog-api-key", apiKey)
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+
+            val code = connection.responseCode
+            val raw = readStreamSafely(if (code in 200..299) connection.inputStream else connection.errorStream)
+            if (code !in 200..299) {
+                throw buildGeminiError(code, raw)
+            }
+            val (finished, usage) = parseGenerateResponse(raw)
+            val parsedObj = JSONObject(VoicePack.stripCodeFence(finished))
+            val arr = parsedObj.optJSONArray("samples")
+            val samples = mutableListOf<String>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i, "").trim()
+                    if (item.length >= 4) samples.add(item)
+                }
+            }
+            return samples to usage
         } finally {
             cancelToken?.detach(connection)
             runCatching { connection.disconnect() }
@@ -501,7 +583,7 @@ object Api {
             appendLine("Preserve names, numbers, facts, links, meaning and intent. Never invent details.")
             appendLine("The selected Profile controls tone and overrides any conflicting generic style preference, but it must not change facts or intent.")
             appendLine("Action: $actionInstruction")
-            appendLine("Short sentences are a style preference, not an instruction to produce a short response. Do not omit details to satisfy a voice or profile. Only the Make shorter action or an explicit additional instruction requests brevity. For Answer, fully address the message without inventing facts about the user.")
+            appendLine("Never stop mid-thought or summarize away the second half of a long input. Short sentences are a style preference, not an instruction to produce a short or incomplete response. Cover the full input from start to finish unless Make shorter is selected. For Answer, fully address the message without inventing facts about the user.")
             appendLine("Voice: $voiceInstruction")
             appendLine(profileInstruction)
             if (customInstruction.isNotBlank()) appendLine("Additional instruction: $customInstruction")

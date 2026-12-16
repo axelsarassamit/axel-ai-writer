@@ -55,6 +55,29 @@ class VoiceStudioActivity : Activity() {
     private var lastLoadedPack: VoicePack? = null
     private var pluginResultMode = false
     private var activeCancelToken: CancelToken? = null
+    private var startupFailed = false
+
+    private var activeStudioTab = 0 // 0=Studio, 1=Importer, 2=Playbook & Sync
+    private var activeChannelSummary = ""
+    private var tabBtnStudio: TextView? = null
+    private var tabBtnImporter: TextView? = null
+    private var tabBtnPlaybook: TextView? = null
+    private var channelSummaryBanner: TextView? = null
+    private var studioContainer: LinearLayout? = null
+    private var importerContainer: LinearLayout? = null
+    private var playbookContainer: LinearLayout? = null
+
+    private val corpusExcerpts = mutableListOf<CorpusImporter.CorpusExcerpt>()
+    private val corpusParticipants = linkedMapOf<String, Int>()
+    private var selectedCorpusAuthor: String? = null
+    private var scrubPiiEnabled = true
+    private var screenshotSenderHint = ""
+    private var importerBusy = false
+    private var importerStatus = "Import WhatsApp (.txt/.zip), Messenger (.json/.html), Gmail Sent, EML/MBOX, DOCX/TXT/RTF, or Chat Screenshots."
+    private var importerLastSummary = ""
+
+    private var playbookSyncBusy = false
+    private var playbookStatus = ""
 
     private var pendingExportContent = ""
     private var pendingLoadMode = LOAD_SAMPLES
@@ -63,32 +86,46 @@ class VoiceStudioActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            val action = intent?.action
+            pluginResultMode = action == VoiceStore.ACTION_PICK_VOICE || action == VoiceStore.ACTION_TRAIN_VOICE
 
-        val action = intent?.action
-        pluginResultMode = action == VoiceStore.ACTION_PICK_VOICE || action == VoiceStore.ACTION_TRAIN_VOICE
+            val initialSamplesFromIntent = intent?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+            if (savedInstanceState != null) {
+                activeVoiceId = savedInstanceState.getString(STATE_VOICE_ID) ?: VoiceStore.AXEL_ID
+                pendingExportContent = savedInstanceState.getString(STATE_EXPORT_CONTENT).orEmpty()
+                activeStudioTab = savedInstanceState.getInt(STATE_TAB, 0)
+                activeChannelSummary = savedInstanceState.getString(STATE_CHANNEL_SUMMARY).orEmpty()
+                scrubPiiEnabled = savedInstanceState.getBoolean(STATE_SCRUB_PII, true)
+                currentTraits = VoiceTraits(
+                    directness = savedInstanceState.getInt(STATE_TRAIT_DIRECT, 4),
+                    brevity = savedInstanceState.getInt(STATE_TRAIT_BREVITY, 4),
+                    warmth = savedInstanceState.getInt(STATE_TRAIT_WARMTH, 3),
+                    formality = savedInstanceState.getInt(STATE_TRAIT_FORMAL, 2)
+                ).clamped()
+            } else if (action == VoiceStore.ACTION_TRAIN_VOICE) {
+                activeVoiceId = NEW_VOICE_ID
+            } else {
+                val preferred = intent?.getStringExtra(VoiceStore.EXTRA_VOICE_ID)
+                if (!preferred.isNullOrBlank()) activeVoiceId = preferred
+            }
 
-        val initialSamplesFromIntent = intent?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-        if (savedInstanceState != null) {
-            activeVoiceId = savedInstanceState.getString(STATE_VOICE_ID) ?: VoiceStore.AXEL_ID
-            pendingExportContent = savedInstanceState.getString(STATE_EXPORT_CONTENT).orEmpty()
-            currentTraits = VoiceTraits(
-                directness = savedInstanceState.getInt(STATE_TRAIT_DIRECT, 4),
-                brevity = savedInstanceState.getInt(STATE_TRAIT_BREVITY, 4),
-                warmth = savedInstanceState.getInt(STATE_TRAIT_WARMTH, 3),
-                formality = savedInstanceState.getInt(STATE_TRAIT_FORMAL, 2)
-            ).clamped()
-        } else if (action == VoiceStore.ACTION_TRAIN_VOICE) {
-            activeVoiceId = NEW_VOICE_ID
-        } else {
-            val preferred = intent?.getStringExtra(VoiceStore.EXTRA_VOICE_ID)
-            if (!preferred.isNullOrBlank()) activeVoiceId = preferred
+            val (scroll, root) = buildScreen(savedInstanceState, initialSamplesFromIntent)
+            setContentView(scroll)
+            UiKit.applyEdgeToEdge(this, scroll, root)
+            switchStudioTab(activeStudioTab)
+        }.onFailure { err ->
+            startupFailed = true
+            showStartupError(err)
         }
-
-        setContentView(buildScreen(savedInstanceState, initialSamplesFromIntent))
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putInt(STATE_TAB, activeStudioTab)
+        outState.putString(STATE_CHANNEL_SUMMARY, activeChannelSummary)
+        outState.putBoolean(STATE_SCRUB_PII, scrubPiiEnabled)
+        if (startupFailed) return
         outState.putString(STATE_VOICE_ID, activeVoiceId)
         outState.putString(STATE_EXPORT_CONTENT, pendingExportContent)
         outState.putInt(STATE_TRAIT_DIRECT, currentTraits.directness)
@@ -104,7 +141,7 @@ class VoiceStudioActivity : Activity() {
         outState.putString(STATE_SANDBOX_OUT, sandboxOutputField.text.toString())
     }
 
-    private fun buildScreen(savedInstanceState: Bundle?, intentSamples: String): View {
+    private fun buildScreen(savedInstanceState: Bundle?, intentSamples: String): Pair<android.widget.ScrollView, LinearLayout> {
         screenScroll = ScrollView(this).apply { setBackgroundColor(UiKit.BG) }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
@@ -163,6 +200,10 @@ class VoiceStudioActivity : Activity() {
             )
         }
 
+        // 3-Tab Segmented Navigation Bar
+        root.addView(buildSegmentedTabBar(), UiKit.fullWidthWrap(0, 14, this))
+        val preStudioChildCount = root.childCount
+
         // Voice Switcher Strip
         root.addView(UiKit.eyebrow(this, "VOICE PROFILES").apply { setPadding(dp(2), 0, 0, dp(8)) })
         voiceChipContainer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -173,6 +214,21 @@ class VoiceStudioActivity : Activity() {
             },
             UiKit.fullWidthWrap(0, 12, this)
         )
+
+        val summaryBanner = TextView(this).apply {
+            textSize = 12f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#1D2336"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), android.graphics.Color.parseColor("#3B4566"))
+            }
+            visibility = View.GONE
+        }
+        channelSummaryBanner = summaryBanner
+        updateChannelSummaryBanner()
+        root.addView(summaryBanner, UiKit.fullWidthWrap(0, 12, this))
 
         // Section 1: Train from Your Writing
         val trainCard = UiKit.card(this)
@@ -465,11 +521,56 @@ class VoiceStudioActivity : Activity() {
                 copyToClipboard("Voice Pack JSON", pack.toJsonString(), "Copied axel.voice-pack.v1 JSON")
             }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
         )
+        val skillRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        skillRow.addView(
+            UiKit.secondaryButton(this, "Export SKILL .zip", heightDp = 42) {
+                launchStudioExportZip()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        skillRow.addView(
+            UiKit.secondaryButton(this, "Import SKILL.md / Pack", heightDp = 42) {
+                launchStudioImportFiles()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        exportCard.addView(skillRow)
+
         exportCard.addView(copyRow)
         root.addView(exportCard)
 
+        val movedStudioViews = mutableListOf<View>()
+        for (i in preStudioChildCount until root.childCount) {
+            movedStudioViews.add(root.getChildAt(i))
+        }
+        val studioWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (v in movedStudioViews) {
+            root.removeView(v)
+            studioWrap.addView(v)
+        }
+        studioContainer = studioWrap
+        root.addView(studioWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val importerWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        importerContainer = importerWrap
+        renderCorpusImporterInto(importerWrap)
+        root.addView(importerWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val playbookWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        playbookContainer = playbookWrap
+        renderPlaybookSyncInto(playbookWrap)
+        root.addView(playbookWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
         screenScroll.addView(root)
-        UiKit.applyEdgeToEdge(this, screenScroll, root)
 
         loadVoiceIntoEditor(activeVoiceId)
         if (savedInstanceState != null) {
@@ -485,7 +586,7 @@ class VoiceStudioActivity : Activity() {
             samplesField.setText(intentSamples)
         }
 
-        return screenScroll
+        return Pair(screenScroll, root)
     }
 
     private fun refreshVoiceChips() {
@@ -681,6 +782,7 @@ class VoiceStudioActivity : Activity() {
                         samples = samples,
                         existingPack = existingPack,
                         refinementFeedback = refinementFeedback,
+                        channelSummary = activeChannelSummary,
                         cancelToken = cancelToken
                     )
                     usedModel = model
@@ -964,11 +1066,14 @@ class VoiceStudioActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        val uri: Uri = data?.data ?: return
-        if (resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK || data == null) return
+
+        val uris = collectUrisFromIntent(data)
+        if (uris.isEmpty()) return
 
         when (requestCode) {
             REQ_LOAD_TEXT -> {
+                val uri = uris.first()
                 val content = runCatching {
                     contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 }.getOrElse {
@@ -983,6 +1088,7 @@ class VoiceStudioActivity : Activity() {
                 }
             }
             REQ_EXPORT_FILE -> {
+                val uri = uris.first()
                 if (pendingExportContent.isBlank()) return
                 runCatching {
                     contentResolver.openOutputStream(uri)?.use { it.write(pendingExportContent.toByteArray(Charsets.UTF_8)) }
@@ -993,7 +1099,817 @@ class VoiceStudioActivity : Activity() {
                     Toast.makeText(this, "Export failed: ${it.message}", Toast.LENGTH_LONG).show()
                 }
             }
+            REQ_EXPORT_ZIP -> {
+                val uri = uris.first()
+                runCatching {
+                    val files = GeminiSkillSync.buildMatchMyWritingStyleSkill(this)
+                    val zipBytes = GeminiSkillSync.buildMatchMyWritingStyleZipBytes(files)
+                    contentResolver.openOutputStream(uri)?.use { it.write(zipBytes) }
+                        ?: error("Output stream unavailable")
+                }.onSuccess {
+                    playbookStatus = "Exported match-my-writing-style.zip (${java.time.Instant.now().toString().take(16)})."
+                    playbookContainer?.let { renderPlaybookSyncInto(it) }
+                    Toast.makeText(this, "Exported match-my-writing-style.zip", Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(this, "ZIP export failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+            REQ_IMPORT_FILES -> {
+                if (pendingLoadMode == LOAD_CORPUS_FILES) {
+                    importCorpusUrisInBackground(uris)
+                } else {
+                    val uri = uris.first()
+                    val content = runCatching {
+                        contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    }.getOrElse { err ->
+                        Toast.makeText(this, "Could not read file: ${err.message}", Toast.LENGTH_LONG).show()
+                        return
+                    }
+                    handleImportedSkillOrPackContent(content)
+                }
+            }
+            REQ_PICK_CORPUS_IMAGES -> {
+                extractScreenshotSamplesInBackground(uris)
+            }
         }
+    }
+
+    private fun collectUrisFromIntent(data: Intent): List<Uri> {
+        val list = mutableListOf<Uri>()
+        val clip = data.clipData
+        if (clip != null && clip.itemCount > 0) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let(list::add)
+            }
+        }
+        if (list.isEmpty()) {
+            data.data?.let(list::add)
+        }
+        return list
+    }
+
+    private fun buildSegmentedTabBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#131722"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), android.graphics.Color.parseColor("#252B3B"))
+            }
+        }
+        fun makeTab(label: String, tabIndex: Int): TextView = TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(6), dp(10), dp(6), dp(10))
+            setOnClickListener { switchStudioTab(tabIndex) }
+        }
+        val b0 = makeTab("Voice Studio", 0)
+        val b1 = makeTab("Corpus Importer", 1)
+        val b2 = makeTab("Playbook & Sync", 2)
+        tabBtnStudio = b0
+        tabBtnImporter = b1
+        tabBtnPlaybook = b2
+        bar.addView(b0, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(b1, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(b2, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        return bar
+    }
+
+    private fun switchStudioTab(tab: Int) {
+        activeStudioTab = tab.coerceIn(0, 2)
+        studioContainer?.visibility = if (activeStudioTab == 0) View.VISIBLE else View.GONE
+        importerContainer?.visibility = if (activeStudioTab == 1) View.VISIBLE else View.GONE
+        playbookContainer?.visibility = if (activeStudioTab == 2) View.VISIBLE else View.GONE
+
+        fun styleBtn(tv: TextView?, active: Boolean) {
+            if (tv == null) return
+            tv.setTextColor(if (active) android.graphics.Color.WHITE else UiKit.TEXT_SECONDARY)
+            tv.setTypeface(null, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            tv.background = if (active) {
+                android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor("#4F46E5"))
+                    cornerRadius = dp(9).toFloat()
+                }
+            } else null
+        }
+        styleBtn(tabBtnStudio, activeStudioTab == 0)
+        styleBtn(tabBtnImporter, activeStudioTab == 1)
+        styleBtn(tabBtnPlaybook, activeStudioTab == 2)
+
+        if (activeStudioTab == 1) {
+            importerContainer?.let { renderCorpusImporterInto(it) }
+        } else if (activeStudioTab == 2) {
+            playbookContainer?.let { renderPlaybookSyncInto(it) }
+        }
+    }
+
+    private fun updateChannelSummaryBanner() {
+        val banner = channelSummaryBanner ?: return
+        if (activeChannelSummary.isBlank()) {
+            banner.visibility = View.GONE
+        } else {
+            banner.text = "Loaded balanced corpus mix: $activeChannelSummary"
+            banner.visibility = View.VISIBLE
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchStudioExportZip() {
+        runCatching {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/zip"
+                putExtra(Intent.EXTRA_TITLE, "match-my-writing-style.zip")
+            }
+            startActivityForResult(intent, REQ_EXPORT_ZIP)
+        }.onFailure {
+            Toast.makeText(this, "No file saver available on this device.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchStudioImportFiles() {
+        pendingLoadMode = LOAD_SKILL_OR_PACK
+        runCatching {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/markdown", "text/plain", "application/json", "application/octet-stream"))
+            }
+            startActivityForResult(intent, REQ_IMPORT_FILES)
+        }.onFailure {
+            Toast.makeText(this, "No file picker available.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchCorpusFilesImport() {
+        pendingLoadMode = LOAD_CORPUS_FILES
+        runCatching {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            startActivityForResult(intent, REQ_IMPORT_FILES)
+        }.onFailure {
+            Toast.makeText(this, "No file picker available.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun promptScreenshotCorpusImport() {
+        val key = SecureKeyStore.readApiKey(this)
+        if (key.isBlank()) {
+            Toast.makeText(this, "Add your Gemini API key in Main Settings first to extract chat screenshots.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val input = android.widget.EditText(this).apply {
+            setText(screenshotSenderHint)
+            hint = "Optional sender hint (e.g., Right / blue bubbles, Axel)"
+            setSingleLine(true)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+            addView(UiKit.body(this@VoiceStudioActivity, "Gemini Vision OCR extracts ONLY your messages from chat screenshots.", 12f, UiKit.TEXT_SECONDARY))
+            addView(input)
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Import Chat Screenshots")
+            .setView(box)
+            .setPositiveButton("Choose Images") { _, _ ->
+                screenshotSenderHint = input.text.toString().trim()
+                runCatching {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "image/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    startActivityForResult(intent, REQ_PICK_CORPUS_IMAGES)
+                }.onFailure {
+                    Toast.makeText(this, "No image picker available.", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun handleImportedSkillOrPackContent(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("{")) {
+            importRawVoicePack(trimmed)
+            return
+        }
+        runCatching {
+            val parsed = GeminiSkillSync.parseMatchMyWritingStyleSkill(trimmed)
+            val localSettings = DriveSync.localSettingsSnapshot(this)
+            val merged = DriveSync.mergeRemoteWithLocal(
+                remoteSettings = localSettings.copy(
+                    axelStyle = parsed.axelStyle.ifBlank { localSettings.axelStyle },
+                    defaultVoice = parsed.defaultVoice ?: localSettings.defaultVoice,
+                    defaultProfile = parsed.defaultProfile ?: localSettings.defaultProfile
+                ),
+                remoteVoices = parsed.customVoices ?: VoiceStore.customVoices(this),
+                remoteLearned = parsed.learnedSamples ?: VoiceStore.allLearnedSamples(this),
+                localSettings = localSettings,
+                localVoices = VoiceStore.customVoices(this),
+                localLearned = VoiceStore.allLearnedSamples(this),
+                lastSyncedAt = null
+            )
+            DriveSync.applyMergedState(
+                this,
+                merged,
+                Prefs.lastDriveSyncedAt(this)?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString()
+            )
+            refreshVoiceChips()
+            loadVoiceIntoEditor(activeVoiceId)
+            playbookStatus = "Imported ${parsed.mode} SKILL.md (${merged.customVoices.size} Voice Pack(s))."
+            playbookContainer?.let { renderPlaybookSyncInto(it) }
+            Toast.makeText(this, playbookStatus, Toast.LENGTH_LONG).show()
+        }.onFailure { err ->
+            Toast.makeText(this, "Import failed: ${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun importCorpusUrisInBackground(uris: List<Uri>) {
+        if (importerBusy) return
+        importerBusy = true
+        importerStatus = "Parsing ${uris.size} file(s) locally…"
+        importerContainer?.let { renderCorpusImporterInto(it) }
+        Thread {
+            val imported = mutableListOf<CorpusImporter.CorpusExcerpt>()
+            val warnings = mutableListOf<String>()
+            val summaries = mutableListOf<String>()
+            for (u in uris) {
+                val res = CorpusImporter.parseImportedUri(applicationContext, u)
+                imported.addAll(res.excerpts)
+                warnings.addAll(res.warnings)
+                if (res.excerpts.isNotEmpty()) summaries.add(res.sourceSummary)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                importerBusy = false
+                mergeParsedCorpus(imported, summaries, warnings)
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun extractScreenshotSamplesInBackground(uris: List<Uri>) {
+        if (importerBusy) return
+        val apiKey = SecureKeyStore.readApiKey(this)
+        if (apiKey.isBlank()) {
+            Toast.makeText(this, "Missing Gemini API key.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val model = Prefs.screenshotModel(this)
+        val hint = screenshotSenderHint
+        importerBusy = true
+        importerStatus = "Extracting your messages from ${uris.size} screenshot(s) via Gemini Vision…"
+        importerContainer?.let { renderCorpusImporterInto(it) }
+        Thread {
+            val extracted = mutableListOf<CorpusImporter.CorpusExcerpt>()
+            val warnings = mutableListOf<String>()
+            for ((idx, uri) in uris.withIndex()) {
+                val outcome = runCatching {
+                    val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Unable to open image")
+                    val mime = contentResolver.getType(uri) ?: "image/jpeg"
+                    val (lines, _) = Api.extractScreenshotVoiceSamples(
+                        apiKey = apiKey,
+                        model = model,
+                        imageBytes = rawBytes,
+                        imageMimeType = mime,
+                        senderHint = hint
+                    )
+                    lines
+                }
+                outcome.onSuccess { lines ->
+                    lines.forEachIndexed { lineIdx, msg ->
+                        val words = CorpusImporter.countWords(msg)
+                        if (words >= 3) {
+                            extracted.add(
+                                CorpusImporter.CorpusExcerpt(
+                                    id = "scr_${System.currentTimeMillis()}_${idx}_$lineIdx",
+                                    sourceType = "screenshot",
+                                    sourceLabel = "Screenshot #${idx + 1}",
+                                    author = hint.ifBlank { "You (Screenshot)" },
+                                    channelTag = CorpusImporter.ChannelTag.CHAT,
+                                    text = msg,
+                                    wordCount = words,
+                                    selected = true
+                                )
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    warnings.add("Screenshot #${idx + 1}: ${err.message ?: "OCR failed"}")
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                importerBusy = false
+                mergeParsedCorpus(
+                    extracted,
+                    if (extracted.isNotEmpty()) listOf("${extracted.size} screenshot message(s)") else emptyList(),
+                    warnings
+                )
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun importGmailSentInBackground() {
+        if (importerBusy) return
+        val status = GoogleAuth.status(this)
+        if (!status.connected) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Google Sign-In Required")
+                .setMessage("Connect your Google account in Playbook & Sync (or Main Settings) first so Android can read your Gmail Sent folder (read-only).")
+                .setPositiveButton("Open Playbook & Sync") { _, _ -> switchStudioTab(2) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        importerBusy = true
+        importerStatus = "Fetching up to 25 recent Gmail Sent emails (read-only)…"
+        importerContainer?.let { renderCorpusImporterInto(it) }
+        Thread {
+            val outcome = runCatching {
+                val token = GoogleAuth.getValidAccessToken(applicationContext)
+                GmailImporter.fetchSentExcerpts(token, maxEmails = 25)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                importerBusy = false
+                outcome.onSuccess { res ->
+                    mergeParsedCorpus(res.excerpts, listOf(res.sourceSummary), res.warnings)
+                }.onFailure { err ->
+                    importerStatus = err.message ?: "Gmail import failed."
+                    importerContainer?.let { renderCorpusImporterInto(it) }
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("Gmail Sent Import")
+                        .setMessage(importerStatus)
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun showPasteCorpusDialog() {
+        val input = android.widget.EditText(this).apply {
+            hint = "Paste WhatsApp lines, Messenger copy-paste, emails, or docs…"
+            minLines = 6
+            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+            addView(input)
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Paste Chat or Prose")
+            .setView(box)
+            .setPositiveButton("Parse Text") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.isNotEmpty()) {
+                    val res = CorpusImporter.parsePastedUniversalText(raw)
+                    mergeParsedCorpus(res.excerpts, listOf(res.sourceSummary), res.warnings)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun mergeParsedCorpus(
+        newExcerpts: List<CorpusImporter.CorpusExcerpt>,
+        summaries: List<String>,
+        warnings: List<String>
+    ) {
+        if (newExcerpts.isNotEmpty()) {
+            corpusExcerpts.addAll(0, newExcerpts)
+            val rebuilt = CorpusImporter.buildParticipantList(corpusExcerpts)
+            corpusParticipants.clear()
+            rebuilt.forEach { corpusParticipants[it.name] = it.count }
+        }
+        val summaryStr = summaries.filter { it.isNotBlank() }.joinToString(" · ")
+        importerLastSummary = summaryStr
+        importerStatus = when {
+            newExcerpts.isEmpty() && warnings.isNotEmpty() -> warnings.first()
+            newExcerpts.isEmpty() -> "No usable excerpts found in the selected source."
+            warnings.isNotEmpty() -> "Added ${newExcerpts.size} excerpt(s). Note: ${warnings.first()}"
+            else -> "Added ${newExcerpts.size} excerpt(s). Filter your author below, adjust tags if needed, then Load into Studio."
+        }
+        importerContainer?.let { renderCorpusImporterInto(it) }
+    }
+
+    private fun renderCorpusImporterInto(container: LinearLayout) {
+        container.removeAllViews()
+
+        val card = UiKit.card(this)
+        card.addView(UiKit.eyebrow(this, "MULTI-CHANNEL CORPUS IMPORTER"))
+        card.addView(UiKit.body(this, importerStatus, 13f, UiKit.TEXT_PRIMARY).apply {
+            setPadding(0, dp(6), 0, dp(4))
+        })
+        if (importerLastSummary.isNotBlank()) {
+            card.addView(UiKit.body(this, "Sources: $importerLastSummary", 12f, UiKit.TEXT_SECONDARY))
+        }
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        row1.addView(
+            UiKit.primaryButton(this, if (importerBusy) "Working…" else "Import Files (.zip / WA / FB / DOCX)", heightDp = 44) {
+                if (!importerBusy) launchCorpusFilesImport()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply { marginEnd = dp(8) }
+        )
+        row1.addView(
+            UiKit.secondaryButton(this, "Screenshots OCR", heightDp = 44) {
+                if (!importerBusy) promptScreenshotCorpusImport()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        card.addView(row1)
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        row2.addView(
+            UiKit.secondaryButton(this, "1-Click Gmail Sent", heightDp = 42) {
+                if (!importerBusy) importGmailSentInBackground()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        row2.addView(
+            UiKit.secondaryButton(this, "Paste Chat / Prose", heightDp = 42) {
+                if (!importerBusy) showPasteCorpusDialog()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        card.addView(row2)
+
+        val piiCheck = android.widget.CheckBox(this).apply {
+            text = "Scrub PII (replace emails, phone numbers, URLs, long IDs)"
+            isChecked = scrubPiiEnabled
+            setTextColor(UiKit.TEXT_PRIMARY)
+            textSize = 12.5f
+            setOnCheckedChangeListener { _, checked ->
+                scrubPiiEnabled = checked
+                renderCorpusImporterInto(container)
+            }
+        }
+        card.addView(piiCheck, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+        container.addView(card, UiKit.fullWidthWrap(0, 12, this))
+
+        if (corpusExcerpts.isEmpty()) {
+            val emptyCard = UiKit.card(this)
+            emptyCard.addView(UiKit.eyebrow(this, "NO EXCERPTS IMPORTED YET"))
+            emptyCard.addView(UiKit.body(
+                this,
+                "Supported formats: WhatsApp .txt/.zip exports, Meta Messenger JSON/HTML archives (auto-fixes UTF-8 mojibake), Gmail Sent, .eml/.mbox, .docx/.txt/.md/.rtf documents, and chat screenshots.",
+                12.5f,
+                UiKit.TEXT_SECONDARY
+            ).apply { setPadding(0, dp(6), 0, 0) })
+            container.addView(emptyCard, UiKit.fullWidthWrap(0, 12, this))
+            return
+        }
+
+        // Sender Picker + Channel Filter Card
+        val filterCard = UiKit.card(this)
+        filterCard.addView(UiKit.eyebrow(this, "SENDER PICKER (ISOLATE YOUR OWN MESSAGES)"))
+        val authorStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun addAuthorChip(label: String, authorValue: String?, count: Int) {
+            val active = selectedCorpusAuthor == authorValue
+            val chip = TextView(this).apply {
+                text = "$label ($count)"
+                textSize = 12f
+                setTextColor(if (active) android.graphics.Color.WHITE else UiKit.TEXT_SECONDARY)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(if (active) android.graphics.Color.parseColor("#4F46E5") else android.graphics.Color.parseColor("#1D2336"))
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(1), android.graphics.Color.parseColor(if (active) "#6366F1" else "#2E3650"))
+                }
+                setOnClickListener {
+                    selectedCorpusAuthor = authorValue
+                    corpusExcerpts.forEach { ex ->
+                        ex.selected = (authorValue == null || ex.author == authorValue)
+                    }
+                    renderCorpusImporterInto(container)
+                }
+            }
+            authorStrip.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            })
+        }
+        addAuthorChip("All Authors", null, corpusExcerpts.size)
+        corpusParticipants.entries.take(12).forEach { (author, count) ->
+            addAuthorChip(author, author, count)
+        }
+        filterCard.addView(
+            HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(0, dp(8), 0, dp(8))
+                addView(authorStrip)
+            }
+        )
+
+        val selectedCount = corpusExcerpts.count { it.selected }
+        filterCard.addView(UiKit.body(
+            this,
+            "Selected for balancing: $selectedCount of ${corpusExcerpts.size} excerpt(s) (preview capped to first 30 below)",
+            12f,
+            UiKit.TEXT_SECONDARY
+        ))
+
+        val ctaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        ctaRow.addView(
+            UiKit.primaryButton(this, "Load Balanced Samples into Studio (up to 24)", heightDp = 46) {
+                val balanced = CorpusImporter.selectBalancedTrainingSamples(
+                    excerpts = corpusExcerpts,
+                    scrubPiiEnabled = scrubPiiEnabled,
+                    maxSamples = 24,
+                    maxTotalChars = 24_000
+                )
+                if (balanced.samples.isEmpty()) {
+                    Toast.makeText(this, "Select at least one excerpt first.", Toast.LENGTH_SHORT).show()
+                    return@primaryButton
+                }
+                activeChannelSummary = balanced.channelSummary
+                updateChannelSummaryBanner()
+                samplesField.setText(balanced.samples.joinToString("\n\n---\n\n"))
+                switchStudioTab(0)
+                Toast.makeText(
+                    this,
+                    "Loaded ${balanced.samples.size} balanced samples (${balanced.channelSummary}) into Voice Studio!",
+                    Toast.LENGTH_LONG
+                ).show()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f).apply { marginEnd = dp(8) }
+        )
+        ctaRow.addView(
+            UiKit.secondaryButton(this, "Clear", heightDp = 46) {
+                corpusExcerpts.clear()
+                corpusParticipants.clear()
+                selectedCorpusAuthor = null
+                importerLastSummary = ""
+                importerStatus = "Cleared imported corpus."
+                renderCorpusImporterInto(container)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f)
+        )
+        filterCard.addView(ctaRow)
+        container.addView(filterCard, UiKit.fullWidthWrap(0, 12, this))
+
+        // Preview Excerpts List
+        val previewCard = UiKit.card(this)
+        previewCard.addView(UiKit.eyebrow(this, "EXCERPT REVIEW & CHANNEL TAGS (TAP TAG TO CYCLE)"))
+        corpusExcerpts.take(30).forEach { ex ->
+            val itemBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor(if (ex.selected) "#171D2E" else "#10131C"))
+                    cornerRadius = dp(10).toFloat()
+                    setStroke(dp(1), android.graphics.Color.parseColor(if (ex.selected) "#364163" else "#202534"))
+                }
+            }
+            val topMeta = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            val checkLabel = TextView(this).apply {
+                text = (if (ex.selected) "☑ " else "☐ ") + "${ex.author} · ${ex.wordCount}w"
+                textSize = 12f
+                setTextColor(if (ex.selected) UiKit.TEXT_PRIMARY else UiKit.TEXT_MUTED)
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setOnClickListener {
+                    ex.selected = !ex.selected
+                    renderCorpusImporterInto(container)
+                }
+            }
+            topMeta.addView(checkLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            val tagChip = TextView(this).apply {
+                text = ex.channelTag.label
+                textSize = 11f
+                setTextColor(android.graphics.Color.WHITE)
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor("#2A3452"))
+                    cornerRadius = dp(10).toFloat()
+                }
+                setOnClickListener {
+                    val idx = corpusExcerpts.indexOfFirst { it.id == ex.id }
+                    if (idx >= 0) {
+                        val tags = CorpusImporter.ChannelTag.entries
+                        val nextTag = tags[(ex.channelTag.ordinal + 1) % tags.size]
+                        corpusExcerpts[idx] = ex.copy(channelTag = nextTag)
+                        renderCorpusImporterInto(container)
+                    }
+                }
+            }
+            topMeta.addView(tagChip)
+            itemBox.addView(topMeta)
+
+            val rawPreview = if (scrubPiiEnabled) CorpusImporter.scrubPii(ex.text) else ex.text
+            val snippet = rawPreview.take(200) + if (rawPreview.length > 200) "…" else ""
+            itemBox.addView(UiKit.body(this, "${ex.sourceLabel}\n$snippet", 11.5f, UiKit.TEXT_SECONDARY).apply {
+                setPadding(0, dp(4), 0, 0)
+            })
+            previewCard.addView(itemBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            })
+        }
+        container.addView(previewCard, UiKit.fullWidthWrap(0, 12, this))
+    }
+
+    private fun renderPlaybookSyncInto(container: LinearLayout) {
+        container.removeAllViews()
+
+        val mixCard = UiKit.card(this)
+        mixCard.addView(UiKit.eyebrow(this, "THE 40 / 35 / 25 VOICE CORPUS PLAYBOOK"))
+        mixCard.addView(UiKit.body(
+            this,
+            "Great voices come from balanced real writing—not prompts alone. Aim for roughly 12–24 samples across 3 channels:\n\n" +
+                "• 40% Real Chats (WhatsApp / Messenger / Screenshots): Export WhatsApp chat 'Without Media' (.txt/.zip), upload Messenger JSON/HTML archives, or pick chat screenshots. Filter ONLY your own name so AI learns your cadence.\n\n" +
+                "• 35% Real Emails (Gmail Sent / .eml / .mbox): Tap '1-Click Gmail Sent' in the Importer tab or drop exported emails. Quoted replies & signatures are stripped cleanly.\n\n" +
+                "• 25% Work Docs & Notes (.docx / .txt / .md / .rtf): Import briefs, notes, or pasted articles so AI matches your longer-form structure.",
+            12.5f,
+            UiKit.TEXT_SECONDARY
+        ).apply { setPadding(0, dp(8), 0, 0) })
+        container.addView(mixCard, UiKit.fullWidthWrap(0, 12, this))
+
+        val syncCard = UiKit.card(this)
+        syncCard.addView(UiKit.eyebrow(this, "GOOGLE DRIVE & GEMINI SKILL SYNC"))
+        val status = GoogleAuth.status(this)
+        val lastSync = Prefs.lastDriveSyncedAt(this).orEmpty()
+        val connLine = if (status.connected) {
+            "Connected: ${status.email ?: "Google account"}" + if (status.viaWebBridge) " (Web Bridge)" else " (PKCE)"
+        } else {
+            "Not signed in yet — connect Google below or from the Home screen."
+        }
+        syncCard.addView(UiKit.body(this, connLine, 14f, UiKit.TEXT_PRIMARY, true).apply {
+            setPadding(0, dp(6), 0, dp(4))
+        })
+        syncCard.addView(UiKit.body(
+            this,
+            if (lastSync.isNotBlank()) "Last synced: $lastSync" else "Not synced to Google Drive yet",
+            12f,
+            UiKit.TEXT_SECONDARY
+        ))
+        if (playbookStatus.isNotBlank()) {
+            syncCard.addView(UiKit.body(this, playbookStatus, 12f, UiKit.TEXT_PRIMARY).apply {
+                setPadding(0, dp(6), 0, 0)
+            })
+        }
+
+        val syncRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        if (status.connected) {
+            syncRow.addView(
+                UiKit.primaryButton(this, if (playbookSyncBusy) "Syncing…" else "Pull & Merge", heightDp = 44) {
+                    if (!playbookSyncBusy) pullDriveFromPlaybook(container)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(8) }
+            )
+            syncRow.addView(
+                UiKit.secondaryButton(this, "Save to Drive", heightDp = 44) {
+                    if (!playbookSyncBusy) confirmPushDriveFromPlaybook(container)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        } else {
+            if (status.oauthConfigured) {
+                syncRow.addView(
+                    UiKit.primaryButton(this, if (playbookSyncBusy) "Waiting…" else "Sign in with Google", heightDp = 44) {
+                        if (playbookSyncBusy) return@primaryButton
+                        playbookSyncBusy = true
+                        playbookStatus = "Waiting for Google sign-in in browser…"
+                        renderPlaybookSyncInto(container)
+                        GoogleAuth.startPkceLoopbackSignIn(this, includeGmail = true) { res ->
+                            playbookSyncBusy = false
+                            playbookStatus = if (res.ok) "Connected ${res.email ?: "Google"}! Tap Pull & Merge." else (res.error ?: "Sign-in failed.")
+                            renderPlaybookSyncInto(container)
+                        }
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(8) }
+                )
+            }
+            syncRow.addView(
+                UiKit.secondaryButton(this, "Web Studio Bridge", heightDp = 44) {
+                    GoogleAuth.startWebStudioBridgeSignIn(this)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+        }
+        syncCard.addView(syncRow)
+
+        val skillRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        skillRow.addView(
+            UiKit.secondaryButton(this, "Export match-my-writing-style.zip", heightDp = 42) {
+                launchStudioExportZip()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply { marginEnd = dp(8) }
+        )
+        skillRow.addView(
+            UiKit.secondaryButton(this, "Import SKILL.md", heightDp = 42) {
+                launchStudioImportFiles()
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f)
+        )
+        syncCard.addView(skillRow)
+
+        container.addView(syncCard, UiKit.fullWidthWrap(0, 12, this))
+    }
+
+    private fun pullDriveFromPlaybook(container: LinearLayout) {
+        playbookSyncBusy = true
+        playbookStatus = "Pulling settings & Voice Packs from Google Drive…"
+        renderPlaybookSyncInto(container)
+        Thread {
+            val outcome = runCatching { DriveSync.pullAndMergeFromDrive(applicationContext) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                playbookSyncBusy = false
+                outcome.onSuccess { res ->
+                    refreshVoiceChips()
+                    loadVoiceIntoEditor(activeVoiceId)
+                    playbookStatus = if (!res.found) {
+                        "No Drive sync bundle found yet — tap 'Save to Drive' to publish your Voice Packs."
+                    } else {
+                        "Merged ${res.mergedVoicesCount} Voice Pack(s) and ${res.learnedSamplesCount} sample(s)."
+                    }
+                    renderPlaybookSyncInto(container)
+                }.onFailure { err ->
+                    playbookStatus = err.message ?: "Drive pull failed."
+                    renderPlaybookSyncInto(container)
+                }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun confirmPushDriveFromPlaybook(container: LinearLayout) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Save to Google Drive?")
+            .setMessage("Uploads your Axel Style Rules, Custom Voice Packs, learned samples, and updates match-my-writing-style/SKILL.md in Google Drive.")
+            .setPositiveButton("Upload") { _, _ ->
+                playbookSyncBusy = true
+                playbookStatus = "Uploading Voice Packs & match-my-writing-style to Google Drive…"
+                renderPlaybookSyncInto(container)
+                Thread {
+                    val outcome = runCatching { DriveSync.pushToDrive(applicationContext) }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        playbookSyncBusy = false
+                        outcome.onSuccess { res ->
+                            playbookStatus = "Saved ${res.voiceCount} custom Voice Pack(s) & SKILL.md to Google Drive."
+                            renderPlaybookSyncInto(container)
+                        }.onFailure { err ->
+                            playbookStatus = err.message ?: "Drive upload failed."
+                            renderPlaybookSyncInto(container)
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showStartupError(err: Throwable) {
+        val details = buildString {
+            appendLine(err::class.java.simpleName + ": " + (err.message ?: "Unknown startup error"))
+            appendLine()
+            append(err.stackTraceToString().take(1500))
+        }
+        val scroll = ScrollView(this).apply { setBackgroundColor(UiKit.BG) }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(24))
+        }
+        root.addView(UiKit.eyebrow(this, "AXEL AI WRITER · VOICE STUDIO RECOVERY"))
+        root.addView(UiKit.body(this, "Voice Studio ran into a startup error.", 16f, UiKit.TEXT_PRIMARY, true).apply {
+            setPadding(0, dp(8), 0, dp(8))
+        })
+        root.addView(UiKit.body(this, details, 11.5f, UiKit.TEXT_SECONDARY))
+        root.addView(UiKit.secondaryButton(this, "Close", heightDp = 44) { finish() }, UiKit.fullWidthWrap(14, 0, this))
+        scroll.addView(root)
+        setContentView(scroll)
     }
 
     override fun onDestroy() {
@@ -1006,8 +1922,13 @@ class VoiceStudioActivity : Activity() {
         private const val NEW_VOICE_ID = "__new__"
         private const val REQ_LOAD_TEXT = 101
         private const val REQ_EXPORT_FILE = 102
+        private const val REQ_EXPORT_ZIP = 103
+        private const val REQ_IMPORT_FILES = 104
+        private const val REQ_PICK_CORPUS_IMAGES = 105
         private const val LOAD_SAMPLES = 1
         private const val LOAD_IMPORT_PACK = 2
+        private const val LOAD_SKILL_OR_PACK = 3
+        private const val LOAD_CORPUS_FILES = 4
 
         private const val STATE_VOICE_ID = "vs_voice_id"
         private const val STATE_EXPORT_CONTENT = "vs_export_content"
@@ -1022,5 +1943,8 @@ class VoiceStudioActivity : Activity() {
         private const val STATE_RULES = "vs_rules"
         private const val STATE_SANDBOX_PROMPT = "vs_sandbox_prompt"
         private const val STATE_SANDBOX_OUT = "vs_sandbox_out"
+        private const val STATE_TAB = "vs_active_tab"
+        private const val STATE_CHANNEL_SUMMARY = "vs_channel_summary"
+        private const val STATE_SCRUB_PII = "vs_scrub_pii"
     }
 }
