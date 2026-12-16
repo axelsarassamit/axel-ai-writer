@@ -4,18 +4,24 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class DriveAuthException(message: String = "Your Google Drive session expired. Please sign in again.") :
@@ -32,10 +38,18 @@ object GoogleAuth {
     private const val PREFS_OAUTH_META = "axel_google_oauth_meta"
     private const val KEY_BRIDGE_STATE = "bridge_state"
     private const val KEY_BRIDGE_EXPIRES = "bridge_expires_at"
+    private const val KEY_PENDING_PKCE = "pending_pkce_exchange_v1"
     private const val KEY_LAST_BUILD_CLIENT_ID = "last_build_client_id"
 
-    private val activeServerSocket = AtomicReference<ServerSocket?>(null)
+    private val activeLoopbackServer = AtomicReference<LoopbackCallbackServer?>(null)
+    private val pendingExchange = AtomicReference<PendingPkceExchange?>(null)
+    private val activeCallback = AtomicReference<((SignInResult) -> Unit)?>(null)
+    private val exchangeRunning = AtomicBoolean(false)
     private val secureRandom = SecureRandom()
+
+    private fun postToMain(block: () -> Unit) {
+        Handler(Looper.getMainLooper()).post(block)
+    }
 
     private fun sanitizeCred(raw: String): String = raw.replace(Regex("[\\s\"']+"), "")
 
@@ -226,6 +240,342 @@ object GoogleAuth {
         return newAccess
     }
 
+    internal data class LoopbackCapture(
+        val code: String? = null,
+        val error: String? = null,
+        val stateError: Boolean = false
+    )
+
+    internal class LoopbackCallbackServer(
+        private val expectedState: String,
+        private val onCaptured: (LoopbackCapture) -> Unit
+    ) {
+        private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).apply {
+            soTimeout = 180_000
+        }
+        val port: Int = server.localPort
+        private val handled = AtomicBoolean(false)
+        private val closed = AtomicBoolean(false)
+
+        init {
+            Thread {
+                try {
+                    while (!closed.get() && !handled.get() && !server.isClosed) {
+                        val socket = try {
+                            server.accept()
+                        } catch (_: SocketTimeoutException) {
+                            if (!closed.get() && handled.compareAndSet(false, true)) {
+                                onCaptured(LoopbackCapture(error = "Google sign-in timed out."))
+                            }
+                            break
+                        } catch (_: Exception) {
+                            break
+                        }
+                        Thread {
+                            handleConnection(socket)
+                        }.apply {
+                            isDaemon = true
+                            name = "axel-oauth-conn"
+                            start()
+                        }
+                    }
+                } finally {
+                    close()
+                }
+            }.apply {
+                isDaemon = true
+                name = "axel-oauth-accept"
+                start()
+            }
+        }
+
+        private fun handleConnection(sock: Socket) {
+            runCatching {
+                sock.use { s ->
+                    s.soTimeout = 5_000
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                    val requestLine = try {
+                        reader.readLine()
+                    } catch (_: SocketTimeoutException) {
+                        return
+                    }
+                    if (requestLine.isNullOrBlank()) return
+                    while (true) {
+                        val headerLine = try {
+                            reader.readLine()
+                        } catch (_: SocketTimeoutException) {
+                            break
+                        } ?: break
+                        if (headerLine.isEmpty()) break
+                    }
+
+                    val pathAndQuery = requestLine.split(" ").getOrNull(1).orEmpty()
+                    if (!pathAndQuery.startsWith("/oauth/callback")) {
+                        writeHttpHtml(s, 404, renderHtml("Not found", "Return to Axel AI Writer.", false))
+                        return
+                    }
+
+                    val query = pathAndQuery.substringAfter("?", "")
+                    val params = parseFormEncoded(query)
+                    val returnedState = params["state"].orEmpty()
+                    val oauthError = params["error"].orEmpty()
+                    val code = params["code"].orEmpty()
+
+                    if (oauthError.isNotBlank()) {
+                        if (handled.compareAndSet(false, true)) {
+                            writeHttpHtml(
+                                s,
+                                200,
+                                renderHtml(
+                                    "Sign-in cancelled",
+                                    "Returning to Axel AI Writer…",
+                                    ok = false,
+                                    redirectApp = true
+                                )
+                            )
+                            onCaptured(LoopbackCapture(error = "Google sign-in cancelled ($oauthError)."))
+                            scheduleClose()
+                        } else {
+                            writeHttpHtml(s, 200, renderHtml("Returning to Axel AI Writer…", "Already handled.", false, redirectApp = true))
+                        }
+                        return
+                    }
+
+                    if (code.isBlank() || returnedState != expectedState) {
+                        if (handled.compareAndSet(false, true)) {
+                            writeHttpHtml(
+                                s,
+                                400,
+                                renderHtml(
+                                    "Security check failed",
+                                    "OAuth state mismatch. Return to Axel AI Writer and try again.",
+                                    ok = false,
+                                    redirectApp = true
+                                )
+                            )
+                            onCaptured(LoopbackCapture(stateError = true, error = "OAuth state validation failed."))
+                            scheduleClose()
+                        } else {
+                            writeHttpHtml(s, 400, renderHtml("Security check failed", "Already handled.", false, redirectApp = true))
+                        }
+                        return
+                    }
+
+                    if (handled.compareAndSet(false, true)) {
+                        writeHttpHtml(
+                            s,
+                            200,
+                            renderHtml(
+                                "Returning to Axel AI Writer…",
+                                "Google sign-in received. Finishing connection inside Axel AI Writer…",
+                                ok = true,
+                                redirectApp = true
+                            )
+                        )
+                        onCaptured(LoopbackCapture(code = code))
+                        scheduleClose()
+                    } else {
+                        writeHttpHtml(
+                            s,
+                            200,
+                            renderHtml(
+                                "Returning to Axel AI Writer…",
+                                "Google sign-in received.",
+                                ok = true,
+                                redirectApp = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        private fun scheduleClose() {
+            Thread {
+                runCatching { Thread.sleep(400) }
+                close()
+            }.apply {
+                isDaemon = true
+                name = "axel-oauth-close"
+                start()
+            }
+        }
+
+        fun close() {
+            if (closed.compareAndSet(false, true)) {
+                runCatching { server.close() }
+            }
+        }
+    }
+
+    private data class PendingPkceExchange(
+        val code: String,
+        val verifier: String,
+        val redirectUri: String,
+        val clientId: String,
+        val clientSecret: String,
+        val createdAtMs: Long
+    ) {
+        fun toJson(): String = JSONObject()
+            .put("code", code)
+            .put("verifier", verifier)
+            .put("redirectUri", redirectUri)
+            .put("clientId", clientId)
+            .put("clientSecret", clientSecret)
+            .put("createdAtMs", createdAtMs)
+            .toString()
+
+        companion object {
+            fun fromJson(raw: String): PendingPkceExchange? = runCatching {
+                val obj = JSONObject(raw)
+                val code = obj.optString("code", "").trim()
+                val verifier = obj.optString("verifier", "").trim()
+                val redirectUri = obj.optString("redirectUri", "").trim()
+                val clientId = sanitizeCred(obj.optString("clientId", ""))
+                val clientSecret = sanitizeCred(obj.optString("clientSecret", ""))
+                val createdAtMs = obj.optLong("createdAtMs", 0L)
+                if (code.isBlank() || verifier.isBlank() || redirectUri.isBlank() || clientId.isBlank()) {
+                    return@runCatching null
+                }
+                PendingPkceExchange(code, verifier, redirectUri, clientId, clientSecret, createdAtMs)
+            }.getOrNull()
+        }
+    }
+
+    private fun savePendingExchange(context: Context, pending: PendingPkceExchange) {
+        pendingExchange.set(pending)
+        context.applicationContext
+            .getSharedPreferences(PREFS_BRIDGE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PENDING_PKCE, pending.toJson())
+            .apply()
+    }
+
+    private fun readPendingExchange(context: Context): PendingPkceExchange? {
+        val now = System.currentTimeMillis()
+        val inMem = pendingExchange.get()
+        if (inMem != null && now - inMem.createdAtMs <= 5 * 60_000L) {
+            return inMem
+        }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_BRIDGE, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_PENDING_PKCE, "").orEmpty()
+        if (raw.isBlank()) {
+            pendingExchange.set(null)
+            return null
+        }
+        val parsed = PendingPkceExchange.fromJson(raw)
+        if (parsed == null || now - parsed.createdAtMs > 5 * 60_000L) {
+            clearPendingExchange(context)
+            return null
+        }
+        pendingExchange.set(parsed)
+        return parsed
+    }
+
+    private fun clearPendingExchange(context: Context) {
+        pendingExchange.set(null)
+        context.applicationContext
+            .getSharedPreferences(PREFS_BRIDGE, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_PENDING_PKCE)
+            .apply()
+    }
+
+    fun isSignInInProgress(): Boolean =
+        activeLoopbackServer.get() != null || exchangeRunning.get()
+
+    fun hasPendingPkceExchange(context: Context): Boolean =
+        readPendingExchange(context) != null
+
+    fun cancelPendingPkceSignIn(context: Context) {
+        closeActiveLoopback()
+        clearPendingExchange(context)
+        activeCallback.set(null)
+    }
+
+    fun completePendingPkceExchange(
+        context: Context,
+        onComplete: ((SignInResult) -> Unit)? = null
+    ) {
+        val appContext = context.applicationContext
+        if (onComplete != null) {
+            activeCallback.set(onComplete)
+        }
+        if (!exchangeRunning.compareAndSet(false, true)) {
+            return
+        }
+
+        Thread {
+            try {
+                val pending = readPendingExchange(appContext)
+                if (pending == null) {
+                    exchangeRunning.set(false)
+                    return@Thread
+                }
+
+                val form = mutableMapOf(
+                    "client_id" to pending.clientId,
+                    "code" to pending.code,
+                    "code_verifier" to pending.verifier,
+                    "grant_type" to "authorization_code",
+                    "redirect_uri" to pending.redirectUri
+                )
+                if (pending.clientSecret.isNotBlank()) {
+                    form["client_secret"] = pending.clientSecret
+                }
+
+                val tokenJson = try {
+                    postForm(GOOGLE_TOKEN_URL, form)
+                } catch (err: Exception) {
+                    val ageMs = System.currentTimeMillis() - pending.createdAtMs
+                    if (ageMs < 60_000L && onComplete == null) {
+                        // Likely transient background network restriction while Chrome closes; allow foreground retry
+                        return@Thread
+                    }
+                    clearPendingExchange(appContext)
+                    val cb = activeCallback.getAndSet(null)
+                    val msg = err.message ?: "Google token exchange failed."
+                    postToMain { cb?.invoke(SignInResult(ok = false, error = msg)) }
+                    return@Thread
+                }
+
+                val access = tokenJson.optString("access_token", "").trim()
+                if (access.isBlank()) {
+                    clearPendingExchange(appContext)
+                    val detail = tokenJson.optString(
+                        "error_description",
+                        tokenJson.optString("error", "Token exchange failed.")
+                    )
+                    val cb = activeCallback.getAndSet(null)
+                    postToMain { cb?.invoke(SignInResult(ok = false, error = detail)) }
+                    return@Thread
+                }
+
+                val refresh = tokenJson.optString("refresh_token", "").trim()
+                val expiresIn = tokenJson.optLong("expires_in", 3500L)
+                val email = fetchUserEmail(access)
+                val stored = StoredTokens(
+                    accessToken = access,
+                    refreshToken = refresh,
+                    expiresAtMs = System.currentTimeMillis() + expiresIn * 1000L,
+                    email = email,
+                    clientId = pending.clientId,
+                    clientSecret = pending.clientSecret
+                )
+                SecureKeyStore.writeSecret(appContext, SLOT_TOKENS, stored.toJson())
+                clearPendingExchange(appContext)
+                val cb = activeCallback.getAndSet(null)
+                postToMain { cb?.invoke(SignInResult(ok = true, email = email)) }
+            } finally {
+                exchangeRunning.set(false)
+            }
+        }.apply {
+            isDaemon = true
+            name = "axel-oauth-exchange"
+            start()
+        }
+    }
+
     fun startPkceLoopbackSignIn(
         activity: Activity,
         includeGmail: Boolean = true,
@@ -245,7 +595,9 @@ object GoogleAuth {
             return
         }
 
-        closeActiveLoopback()
+        cancelPendingPkceSignIn(appContext)
+        activeCallback.set(onComplete)
+
         val verifierBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
         val verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes)
         val challengeHash = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
@@ -262,139 +614,68 @@ object GoogleAuth {
             scopes.add("https://www.googleapis.com/auth/gmail.readonly")
         }
 
-        Thread {
-            var server: ServerSocket? = null
-            try {
-                server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).apply {
-                    soTimeout = 180_000
-                }
-                activeServerSocket.set(server)
-                val port = server.localPort
-                val redirectUri = "http://127.0.0.1:$port/oauth/callback"
-
-                val authUrl = Uri.parse(GOOGLE_AUTH_URL).buildUpon()
-                    .appendQueryParameter("client_id", cfg.clientId)
-                    .appendQueryParameter("redirect_uri", redirectUri)
-                    .appendQueryParameter("response_type", "code")
-                    .appendQueryParameter("scope", scopes.joinToString(" "))
-                    .appendQueryParameter("code_challenge", challenge)
-                    .appendQueryParameter("code_challenge_method", "S256")
-                    .appendQueryParameter("state", expectedState)
-                    .appendQueryParameter("access_type", "offline")
-                    .appendQueryParameter("prompt", "consent")
-                    .build()
-                    .toString()
-
-                activity.runOnUiThread {
-                    runCatching {
-                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
-                    }.onFailure {
-                        closeActiveLoopback()
-                        onComplete(SignInResult(ok = false, error = "No browser app found to open Google sign-in."))
-                    }
-                }
-
-                // Wait for callback request (ignore favicon/non-callback probes up to 5 connections)
-                var result: SignInResult? = null
-                repeat(6) {
-                    if (result != null) return@repeat
-                    val socket = server.accept()
-                    socket.use { sock ->
-                        val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
-                        val requestLine = reader.readLine().orEmpty()
-                        while (true) {
-                            val headerLine = reader.readLine() ?: break
-                            if (headerLine.isEmpty()) break
-                        }
-                        val pathAndQuery = requestLine.split(" ").getOrNull(1).orEmpty()
-                        if (!pathAndQuery.startsWith("/oauth/callback")) {
-                            writeHttpHtml(sock, 404, renderHtml("Not found", "Return to Axel AI Writer.", false))
-                            return@use
-                        }
-
-                        val query = pathAndQuery.substringAfter("?", "")
-                        val params = parseFormEncoded(query)
-                        val returnedState = params["state"].orEmpty()
-                        val oauthError = params["error"].orEmpty()
-                        val code = params["code"].orEmpty()
-
-                        if (oauthError.isNotBlank()) {
-                            writeHttpHtml(
-                                sock,
-                                400,
-                                renderHtml("Sign-in cancelled", "You can close this tab and return to Axel AI Writer.", false)
-                            )
-                            result = SignInResult(ok = false, error = "Google sign-in cancelled ($oauthError).")
-                            return@use
-                        }
-                        if (code.isBlank() || returnedState != expectedState) {
-                            writeHttpHtml(
-                                sock,
-                                400,
-                                renderHtml("Security check failed", "OAuth state mismatch. Return to Axel AI Writer and try again.", false)
-                            )
-                            result = SignInResult(ok = false, error = "OAuth state validation failed.")
-                            return@use
-                        }
-
-                        val form = mutableMapOf(
-                            "client_id" to cfg.clientId,
-                            "code" to code,
-                            "code_verifier" to verifier,
-                            "grant_type" to "authorization_code",
-                            "redirect_uri" to redirectUri
-                        )
-                        if (cfg.clientSecret.isNotBlank()) form["client_secret"] = cfg.clientSecret
-
-                        val tokenJson = postForm(GOOGLE_TOKEN_URL, form)
-                        val access = tokenJson.optString("access_token", "").trim()
-                        if (access.isBlank()) {
-                            val detail = tokenJson.optString("error_description", tokenJson.optString("error", "Token exchange failed."))
-                            writeHttpHtml(sock, 500, renderHtml("Connection error", detail, false))
-                            result = SignInResult(ok = false, error = detail)
-                            return@use
-                        }
-
-                        val refresh = tokenJson.optString("refresh_token", "").trim()
-                        val expiresIn = tokenJson.optLong("expires_in", 3500L)
-                        val email = fetchUserEmail(access)
-                        val stored = StoredTokens(
-                            accessToken = access,
-                            refreshToken = refresh,
-                            expiresAtMs = System.currentTimeMillis() + expiresIn * 1000L,
-                            email = email,
+        var redirectUri = ""
+        val loopbackServer = try {
+            LoopbackCallbackServer(expectedState) { capture ->
+                activeLoopbackServer.set(null)
+                if (capture.code != null) {
+                    savePendingExchange(
+                        appContext,
+                        PendingPkceExchange(
+                            code = capture.code,
+                            verifier = verifier,
+                            redirectUri = redirectUri,
                             clientId = cfg.clientId,
-                            clientSecret = cfg.clientSecret
+                            clientSecret = cfg.clientSecret,
+                            createdAtMs = System.currentTimeMillis()
                         )
-                        SecureKeyStore.writeSecret(appContext, SLOT_TOKENS, stored.toJson())
-
-                        writeHttpHtml(
-                            sock,
-                            200,
-                            renderHtml(
-                                "Connected to Axel AI Writer",
-                                "Google Drive & Gmail sync is ready for Android. Returning you to the app…",
-                                true,
-                                redirectApp = true
-                            )
-                        )
-                        result = SignInResult(ok = true, email = email)
-                    }
+                    )
+                    completePendingPkceExchange(appContext, null)
+                } else {
+                    clearPendingExchange(appContext)
+                    val cb = activeCallback.getAndSet(null)
+                    val errMsg = capture.error ?: "Google sign-in failed."
+                    postToMain { cb?.invoke(SignInResult(ok = false, error = errMsg)) }
                 }
-
-                val finalResult = result ?: SignInResult(ok = false, error = "Google sign-in timed out.")
-                activity.runOnUiThread { onComplete(finalResult) }
-            } catch (err: Exception) {
-                val msg = err.message ?: "Google sign-in timed out or failed."
-                activity.runOnUiThread { onComplete(SignInResult(ok = false, error = msg)) }
-            } finally {
-                runCatching { server?.close() }
-                activeServerSocket.compareAndSet(server, null)
             }
-        }.apply {
-            isDaemon = true
-            name = "axel-oauth-loopback"
-            start()
+        } catch (err: Exception) {
+            val cb = activeCallback.getAndSet(null)
+            postToMain {
+                cb?.invoke(SignInResult(ok = false, error = err.message ?: "Could not start local OAuth listener."))
+            }
+            return
+        }
+
+        activeLoopbackServer.set(loopbackServer)
+        redirectUri = "http://127.0.0.1:${loopbackServer.port}/oauth/callback"
+
+        val authUri = Uri.parse(GOOGLE_AUTH_URL).buildUpon()
+            .appendQueryParameter("client_id", cfg.clientId)
+            .appendQueryParameter("redirect_uri", redirectUri)
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter("scope", scopes.joinToString(" "))
+            .appendQueryParameter("code_challenge", challenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .appendQueryParameter("state", expectedState)
+            .appendQueryParameter("access_type", "offline")
+            .appendQueryParameter("prompt", "consent")
+            .build()
+
+        activity.runOnUiThread {
+            val customTabIntent = Intent(Intent.ACTION_VIEW, authUri).apply {
+                val extras = Bundle().apply {
+                    putBinder("android.support.customtabs.extra.SESSION", null)
+                }
+                putExtras(extras)
+                putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0xFF0F1726.toInt())
+                putExtra("android.support.customtabs.extra.SHARE_STATE", 2)
+            }
+            val started = runCatching { activity.startActivity(customTabIntent) }.isSuccess ||
+                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, authUri)) }.isSuccess
+            if (!started) {
+                cancelPendingPkceSignIn(appContext)
+                onComplete(SignInResult(ok = false, error = "No browser app found to open Google sign-in."))
+            }
         }
     }
 
@@ -453,7 +734,7 @@ object GoogleAuth {
     }
 
     private fun closeActiveLoopback() {
-        val prev = activeServerSocket.getAndSet(null) ?: return
+        val prev = activeLoopbackServer.getAndSet(null) ?: return
         runCatching { prev.close() }
     }
 
@@ -511,9 +792,14 @@ object GoogleAuth {
         return out
     }
 
-    private fun writeHttpHtml(socket: java.net.Socket, code: Int, html: String) {
+    private fun writeHttpHtml(socket: Socket, code: Int, html: String) {
         val bodyBytes = html.toByteArray(Charsets.UTF_8)
-        val statusText = if (code == 200) "OK" else "Error"
+        val statusText = when (code) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            404 -> "Not Found"
+            else -> "Error"
+        }
         val headers = buildString {
             append("HTTP/1.1 $code $statusText\r\n")
             append("Content-Type: text/html; charset=utf-8\r\n")
@@ -531,15 +817,19 @@ object GoogleAuth {
         val accent = if (ok) "#3DDC97" else "#FF6B7A"
         fun esc(v: String) = v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         val meta = if (redirectApp) {
-            "<meta http-equiv=\"refresh\" content=\"0;url=axel-writer://oauth-done\" />"
+            "<meta http-equiv=\"refresh\" content=\"0;url=axel-writer://oauth-callback\" />"
+        } else ""
+        val script = if (redirectApp) {
+            "<script>setTimeout(function(){window.location.href=\"axel-writer://oauth-callback\";},80);</script>"
         } else ""
         val cta = if (redirectApp) {
-            "<p style=\"margin-top:18px\"><a href=\"axel-writer://oauth-done\" style=\"display:inline-block;padding:10px 20px;border-radius:99px;background:#5CDCE2;color:#08131A;font-weight:700;text-decoration:none\">Return to Axel AI Writer</a></p>"
+            "<p style=\"margin-top:18px\"><a href=\"intent://oauth-callback#Intent;scheme=axel-writer;package=com.axel.aiwriter;end\" style=\"display:inline-block;padding:12px 22px;border-radius:99px;background:#5CDCE2;color:#08131A;font-weight:700;text-decoration:none\">Open Axel AI Writer</a></p>" +
+                "<p style=\"margin-top:12px;font-size:12px\"><a href=\"axel-writer://oauth-callback\" style=\"color:#A5B8D0;text-decoration:underline\">Tap here if the app did not open automatically</a></p>"
         } else ""
         return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1"/>$meta
 <title>Axel AI Writer — Google Sign-In</title>
 <style>body{margin:0;font-family:system-ui,sans-serif;background:#070B12;color:#F5F8FC;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}.card{max-width:420px;padding:28px;border-radius:16px;background:#0F1726;border:1px solid #22334D;text-align:center}h1{margin:0 0 8px;font-size:20px;color:$accent}p{margin:0;font-size:14px;color:#A5B8D0;line-height:1.5}</style>
-</head><body><div class="card"><h1>${esc(title)}</h1><p>${esc(detail)}</p>$cta</div></body></html>"""
+</head><body><div class="card"><h1>${esc(title)}</h1><p>${esc(detail)}</p>$cta</div>$script</body></html>"""
     }
 }
